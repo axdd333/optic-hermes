@@ -1,0 +1,37 @@
+manifest_version: 2
+name: optic
+version: "0.5.0"
+description: >-
+  See how your public footprint reads to a recruiter, investor, background check
+  or stranger, and what to fix first. Reads your local context offline, clears
+  its working copies, then checks your public accounts on free open sources.
+  First impressions come from a small model running on your own machine.
+author: Optic
+license: MIT
+homepage: https://github.com/axdd333/optic-hermes
+kind: standalone
+requires_hermes: ">=0.19"
+tags:
+  - privacy
+  - career
+  - founder
+  - visa
+  - self-audit
+  - footprint
+provides_tools:
+  - optic_audit
+  - optic_report
+  - optic_profile
+  - optic_forget
+provides_hooks: []
+provides_middleware: []
+requires_env: []
+config_schema:
+  default_region:
+    type: str
+    default: global
+    description: "Tunes slang and humor so harmless local banter isn't flagged (india, us, or global)."
+  steering_model:
+    type: str
+    default: "Qwen/Qwen2.5-1.5B-Instruct"
+    description: "Local model for first impressions (install once with `hermes optic setup`). Use Qwen/Qwen2.5-0.5B-Instruct on machines with under 8 GB of memory."

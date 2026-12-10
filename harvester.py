@@ -38,8 +38,17 @@ _FORBIDDEN_FILE_PATTERNS = (
 )
 
 _ARCHIVE_HINTS = ("twitter", "x-archive", "instagram", "facebook", "linkedin", "reddit", "takeout")
-_RESUME_HINTS = ("resume", "cv", "curriculum_vitae", "curriculum-vitae", "bio", "about_me", "profile")
+_RESUME_TOKENS = frozenset({"resume", "cv", "curriculum", "bio", "biography", "about"})
+_RESUME_PHRASES = ("curriculum_vitae", "curriculum-vitae", "about_me", "about-me")
 _LINKEDIN_HINTS = ("linkedin", "li_profile", "li-profile")
+
+
+def _looks_like_resume(stem: str) -> bool:
+    low = (stem or "").lower()
+    if any(p in low for p in _RESUME_PHRASES):
+        return True
+    tokens = set(re.split(r"[^a-z0-9]+", low))
+    return bool(tokens & _RESUME_TOKENS)
 
 _URL_HANDLE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("GitHub", re.compile(r"github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)", re.I)),
@@ -451,7 +460,7 @@ def _harvest_allowed_documents(roots: List[Dict[str, Any]]) -> Dict[str, Any]:
                                 "chars": len(text),
                                 "text": text,
                             })
-                    elif any(h in low for h in _RESUME_HINTS):
+                    elif _looks_like_resume(p.stem):
                         text = read_allowed_document(p)
                         if len(text.strip()) >= 40:
                             seen_paths.add(resolved)

@@ -159,7 +159,8 @@ def github(ctx: Ctx, handle: str) -> SourceResult:
         r.meta["ownRepoCount"] = len(own_repos)
         r.meta["undescribedRepos"] = sum(1 for x in own_repos if not (x.get("description") or "").strip())
 
-    # README secret + content scan (raw CDN: does not consume the API quota)
+    # README secret scan (raw CDN: does not consume the API quota).
+    # Project READMEs describe software domains, not personal life — scan strictly for leaked credentials.
     for rp in own_repos[:4]:
         name = rp.get("name")
         branch = rp.get("default_branch") or "HEAD"
@@ -167,7 +168,9 @@ def github(ctx: Ctx, handle: str) -> SourceResult:
         rr = ctx.f.get(raw_url, accept="text/plain", max_bytes=120_000)
         if rr.ok:
             text = rr.text()
-            _scan_text(ctx, r, text, platform="GitHub", url=f"https://github.com/{handle}/{name}", prefix=f"gh-readme-{name}")
+            r.findings += det.detect_secrets(
+                text, platform="GitHub", source_url=f"https://github.com/{handle}/{name}", prefix=f"gh-readme-{name}-sec"
+            )
             r.meta.setdefault("readmesScanned", 0)
             r.meta["readmesScanned"] += 1
     # Profile README (github.com/<user>/<user>)

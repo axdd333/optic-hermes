@@ -340,17 +340,56 @@ class _WorkerPool:
 _POOL = _WorkerPool()
 
 
+def _hf_hub_dir() -> Path:
+    hf_hub = os.environ.get("HF_HUB_CACHE", "").strip()
+    if hf_hub:
+        return Path(hf_hub).expanduser()
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        return Path(hf_home).expanduser() / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def is_model_cached(model_id: str) -> bool:
+    """True when the Hugging Face model snapshot is already on disk for offline use."""
+    if not model_id or "/" not in model_id:
+        return False
+    snaps = _hf_hub_dir() / f"models--{model_id.replace('/', '--')}" / "snapshots"
+    try:
+        return snaps.is_dir() and any(snaps.iterdir())
+    except OSError:
+        return False
+
+
+def resolve_cached_model(preferred: Optional[str] = None) -> Optional[str]:
+    """Pick the best local Qwen model already cached on disk (prefer requested, then 1.5B, then 0.5B)."""
+    ordered = [preferred or DEFAULT_STEERING_MODEL, "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-0.5B-Instruct"]
+    seen = set()
+    for mid in ordered:
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        if is_model_cached(mid):
+            return mid
+    return None
+
+
 def steering_status(model_id: Optional[str] = None) -> Dict[str, Any]:
     """Report whether tiny-Qwen neuron steering is ready on this machine (fast, non-blocking)."""
     py_exe = resolve_steering_python()
     cache_dir = get_optic_data_dir() / "steering_cache"
     cached_files = [p.name for p in cache_dir.glob("steering_*.pt")] if cache_dir.is_dir() else []
-    model_id = model_id or DEFAULT_STEERING_MODEL
+    requested = model_id or DEFAULT_STEERING_MODEL
+    cached_model = resolve_cached_model(requested)
     running_info = _POOL._info if (_POOL._proc is not None and _POOL._proc.poll() is None) else None
+    ready = bool(py_exe and (running_info or cached_model))
     return {
-        "available": bool(py_exe),
+        "available": ready,
+        "pythonAvailable": bool(py_exe),
+        "modelCached": bool(cached_model),
         "warm": bool(running_info),
-        "modelId": (running_info or {}).get("modelId", model_id),
+        "modelId": (running_info or {}).get("modelId", cached_model or requested),
+        "requestedModelId": requested,
         "device": (running_info or {}).get("device", "auto (mps/cpu)"),
         "targetLayers": (running_info or {}).get("targetLayers", [10, 12, 14, 16, 18]),
         "hiddenSize": (running_info or {}).get("hiddenSize", 896),
@@ -358,8 +397,8 @@ def steering_status(model_id: Optional[str] = None) -> Dict[str, Any]:
         "cachedVectorFiles": cached_files,
         "setupHint": (
             None
-            if py_exe
-            else "Create ~/.hermes/plugin-data/optic/steering-venv with torch + transformers, or set OPTIC_STEERING_PYTHON."
+            if ready
+            else "Run `hermes optic setup` once to install the local first-impressions model."
         ),
     }
 
@@ -387,6 +426,7 @@ def run_steered_perspectives(
     clamped_skep = max(-2.0, min(2.0, float(skepticism)))
     clamped_k = max(0, min(4096, int(top_k)))
 
+    chosen_model = resolve_cached_model(model_id) or (model_id or DEFAULT_STEERING_MODEL)
     resp = _POOL.request(
         {
             "cmd": "perspectives",
@@ -400,7 +440,7 @@ def run_steered_perspectives(
             "maxNewTokens": max(40, min(240, int(max_new_tokens))),
             "manualNeurons": manual_neurons or [],
         },
-        model_id=model_id,
+        model_id=chosen_model,
     )
 
     if not resp.get("ok"):
@@ -504,8 +544,9 @@ def audience_reads(sheet: str, lenses: Iterable[str], *, model_id: Optional[str]
         return {"ok": False, "available": False, "error": "Local model not set up. Run: hermes optic setup"}
     if not re.search(r"^(?:Problem|Good|Can be connected|Same username|Shipped work)", sheet, re.M):
         return {"ok": True, "reads": {}, "note": "Nothing substantive to react to."}  # no fluff
+    chosen_model = resolve_cached_model(model_id) or (model_id or DEFAULT_STEERING_MODEL)
     resp = _POOL.request({"cmd": "reads", "facts": sheet, "lenses": [normalize_lens(l) for l in lenses]},
-                         model_id=model_id or DEFAULT_STEERING_MODEL, timeout=timeout)
+                         model_id=chosen_model, timeout=timeout)
     if not resp.get("ok"):
         return resp
     clean: Dict[str, Any] = {}

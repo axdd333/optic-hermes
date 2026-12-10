@@ -1,6 +1,6 @@
 manifest_version: 2
 name: optic
-version: "0.5.0"
+version: "0.5.1"
 description: >-
   See how your public footprint reads to a recruiter, investor, background check
   or stranger, and what to fix first. Reads your local context offline, clears

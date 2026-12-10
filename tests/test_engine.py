@@ -327,3 +327,50 @@ def test_api_profile_and_job(person, monkeypatch):
         time.sleep(0.05)
     assert st["status"] == "completed", st.get("error")
     assert "# How you read" in st["markdownByLens"]["career"]
+
+
+def test_opt_in_and_repo_readmes_do_not_false_positive_immigration():
+    det = mod("detectors")
+    # Technical copy containing "opt-in", "opt-out", "/opt/", or "F-1 racing" must not flag immigration
+    benign = det.detect_sensitive_topics(
+        "Dual-currency One-Time Passes, Opt-In Shadow Shield, known breaches (opt-in), /opt/homebrew, F-1 racing",
+        platform="GitHub",
+        source_url="https://github.com/monadev/optic",
+    )
+    assert not any(f.kind == "sensitive_topic" for f in benign)
+
+    # Real immigration status disclosures still match
+    real = det.detect_sensitive_topics(
+        "I am currently on F-1 OPT waiting for my EAD card approval after STEM OPT extension.",
+        platform="Reddit",
+        source_url="https://reddit.com/u/monadev",
+    )
+    assert any("Immigration" in f.title for f in real)
+
+
+def test_resume_filename_matching_uses_word_boundaries():
+    hv = mod("harvester")
+    assert hv._looks_like_resume("Jane_Resume_2026")
+    assert hv._looks_like_resume("jane-cv")
+    assert hv._looks_like_resume("curriculum_vitae")
+    assert not hv._looks_like_resume("opencv_guide")
+    assert not hv._looks_like_resume("microbiology_jstor")
+    assert not hv._looks_like_resume("company_profile_2025")
+
+
+def test_steering_resolves_cached_model_fallback(tmp_path, monkeypatch):
+    st = mod("steering")
+    hub = tmp_path / "hf_hub"
+    snap = hub / "models--Qwen--Qwen2.5-0.5B-Instruct" / "snapshots" / "abc123"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    # Even when default is 1.5B, offline fallback picks the cached 0.5B model cleanly
+    assert st.resolve_cached_model("Qwen/Qwen2.5-1.5B-Instruct") == "Qwen/Qwen2.5-0.5B-Instruct"
+
+
+def test_desktop_plugin_uses_v05_tool_names():
+    js = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "optic_export_report" not in js
+    assert "optic_report(" in js
+

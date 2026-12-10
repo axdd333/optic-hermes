@@ -92,8 +92,15 @@ _TOPICS: Dict[str, re.Pattern] = {
                            r"my faith|devout)\b", re.I),
     "politics": re.compile(r"\b(?:vote(?:d)? for|maga|democrat(?:s)?|republican(?:s)?|bjp|congress party|"
                            r"leftists?|liberals? are|conservatives? are|abolish the|protest(?:ing|ed)?)\b", re.I),
-    "immigration": re.compile(r"\b(?:h-?1b|f-?1\b|opt\b|stem opt|green card|ead\b|visa (?:denied|rejected|refusal|"
-                              r"overstay)|undocumented|deport(?:ed|ation)|work permit)\b", re.I),
+    "immigration": re.compile(
+        r"\b(?:h-?1b|stem\s+opt|f-?1\s+(?:visa|status|opt|student)|"
+        r"on\s+(?:my\s+|an?\s+)?(?:f-?1|opt|h-?1b|ead)\b|"
+        r"opt\s+(?:ead|visa|status|card|authorization|extension)|"
+        r"ead\s+(?:card|approval|pending|renewal)|"
+        r"green card|visa\s+(?:denied|rejected|refusal|overstay|interview|stamped|stamping)|"
+        r"undocumented|deport(?:ed|ation)|work permit)\b",
+        re.I,
+    ),
     "finance": re.compile(r"\b(?:in debt|bankrupt(?:cy)?|can't pay (?:rent|bills)|my salary is|i make \$?\d)\b", re.I),
 }
 _TOPIC_COPY = {

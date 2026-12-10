@@ -25,7 +25,7 @@ from ..storage import list_reports, list_sessions, load_report, wipe_all_data
 from .runner import hydrate_job_reports, start_zero_input_job
 from .store import add_scope_path, get_extra_scope_paths, get_job, list_jobs, remove_scope_path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 router = APIRouter()
 
 

@@ -2,7 +2,7 @@
   "name": "optic",
   "label": "Optic",
   "description": "Local-first personal footprint audit backend for Optic Desktop.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "tab": { "hidden": true },
   "api": "plugin_api.py"
 }

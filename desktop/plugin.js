@@ -524,11 +524,12 @@ async function openRepairChatInHermes(report) {
   })
   if (!created?.session_id || !created?.stored_session_id) throw new Error('Could not open a Hermes chat session.')
   await host.requestProfile(match, 'session.title', { session_id: created.session_id, title })
+  const toolLens = report.lens === 'shadow' ? 'privacy' : report.lens
   await host.requestProfile(match, 'prompt.submit', {
     session_id: created.session_id,
     text:
-      `Optic completed a footprint audit (${report.scanId}, lens=${report.lens}). ` +
-      `Fetch the saved report with optic_export_report(action="json", scan_id="${report.scanId}") ` +
+      `Optic completed a footprint audit (${report.scanId}, lens=${toolLens}). ` +
+      `Fetch the saved report with optic_report(lens="${toolLens}") ` +
       `and help me work through the highest-priority fixes with concrete copy-paste rewrites.`
   })
   await host.openSession(created.stored_session_id, {
@@ -578,6 +579,7 @@ function OpticReact95App({ ctx }) {
   }, [confirmClear])
 
   const scope = overviewQuery.data?.scope || null
+  const savedProfile = overviewQuery.data?.profile || null
   const savedReports = overviewQuery.data?.reports || []
   const latestSavedJob = overviewQuery.data?.latestJob || null
   const effectiveJob = jobState || latestSavedJob || null
@@ -677,15 +679,29 @@ function OpticReact95App({ ctx }) {
   const purgeReceipt = effectiveJob?.purgeReceipt || null
   const coverage = effectiveJob?.coverage || null
   const ontologyFacts = effectiveJob?.ontologyFacts || null
-  const possibleProfiles =
+  const savedProfileCandidates = (savedProfile?.accounts || [])
+    .filter(a => a.status === 'candidate')
+    .map(a => ({ platform: a.platform, target: `@${a.handle}`, url: a.url || '', reason: a.reason || '' }))
+  const rawPossibleProfiles =
     (currentReport?.readout?.possibleProfiles && currentReport.readout.possibleProfiles.length
       ? currentReport.readout.possibleProfiles
       : effectiveJob?.possibleProfiles) || []
+  const seenPossible = new Set()
+  const possibleProfiles = [...rawPossibleProfiles, ...savedProfileCandidates].filter(p => {
+    const k = `${String(p.platform || '').toLowerCase()}:${String(p.target || '').replace(/^@/, '').toLowerCase()}`
+    if (!k || seenPossible.has(k)) return false
+    seenPossible.add(k)
+    return true
+  })
+  const savedConfirmedHandles = (savedProfile?.accounts || [])
+    .filter(a => a.status === 'confirmed')
+    .map(a => ({ platform: a.platform, handle: a.handle, url: a.url }))
+  const savedWebsites = (savedProfile?.websites || []).map(w => w.url).filter(Boolean)
   const publicFootprint =
     effectiveJob?.publicFootprint ||
     currentReport?.publicFootprint || {
-      handles: scope?.identity?.handles || [],
-      websites: scope?.identity?.websites || [],
+      handles: savedConfirmedHandles.length ? savedConfirmedHandles : (scope?.identity?.handles || []),
+      websites: savedWebsites.length ? savedWebsites : (scope?.identity?.websites || []),
       links: []
     }
 
@@ -761,6 +777,7 @@ function OpticReact95App({ ctx }) {
     try {
       await rest('/profile', { method: 'POST', body: { action: mine ? 'confirm' : 'reject', platform, handle } })
       setAnswered(prev => ({ ...prev, [key]: mine ? 'yes' : 'no' }))
+      await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
       setNotice(mine ? `Saved: ${platform} @${handle} is yours. It will be checked next time.` : `Saved: Optic will never check ${platform} @${handle} again.`)
     } catch (e) {
       setErrorMsg(e?.message || String(e))
@@ -1581,6 +1598,11 @@ function OpticReact95App({ ctx }) {
                                         jsx('div', { style: { marginTop: 6, color: '#555' }, children: 'Some visa forms ask for every social account from the last five years. Check this list is complete. Not legal advice.' })
                                       ] })
                                     ] }, 'accounts'))
+                                  if ((ro.unchecked || []).length)
+                                    blocks.push(jsxs('fieldset', { className: 'r95-group', children: [
+                                      jsx('legend', { children: "Couldn't Check (Not Treated as Clean)" }),
+                                      jsx('div', { className: 'r95-well', style: { fontSize: 12 }, children: ro.unchecked.map((u, i) => jsx('div', { children: `• ${u}` }, i)) })
+                                    ] }, 'unchecked'))
                                   return blocks.length
                                     ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }, children: blocks })
                                     : null

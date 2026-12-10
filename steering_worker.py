@@ -22,11 +22,15 @@ secrets, DMs, or raw local documents).
 
 from __future__ import annotations
 
+import os as _os
 import sys as _sys
 
 # Run as a script from the plugin folder: drop that folder from the import path so no plugin
 # file can ever shadow a standard-library module that torch or transformers import.
-_sys.path[:] = [p for p in _sys.path if p and __import__("os").path.realpath(p) != __import__("os").path.dirname(__import__("os").path.realpath(__file__))]
+_sys.path[:] = [
+    p for p in _sys.path
+    if p and _os.path.realpath(p) != _os.path.dirname(_os.path.realpath(__file__))
+]
 
 import argparse
 import hashlib

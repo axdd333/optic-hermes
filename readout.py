@@ -78,6 +78,15 @@ def _unchecked(coverage: Optional[Dict[str, Any]]) -> List[str]:
     return out
 
 
+def _lower_phrase(text: str) -> str:
+    if not text or len(text) < 2 or not text[0].isupper() or not text[1].islower():
+        return text
+    first = text.split()[0]
+    if any(c.isupper() for c in first[1:]):  # preserve CamelCase like TypeScript
+        return text
+    return text[0].lower() + text[1:]
+
+
 def _improve(lens: str, intended_signal: str, facts: Dict[str, Any], fixes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Grounded ways to make the intended signal land. Each is triggered by a fact, never a default."""
     out: List[Dict[str, Any]] = []
@@ -91,9 +100,10 @@ def _improve(lens: str, intended_signal: str, facts: Dict[str, Any], fixes: List
                          "unrelated places agree, such as your resume and a pinned project.",
         })
     if _lens(lens) in ("career", "founder") and demo:
+        topic_label = _lower_phrase(demo[0]) if " " in demo[0] else demo[0]
         out.append({
             "id": "imp-pin", "priority": "low",
-            "title": f"Put your {demo[0][0].lower() + demo[0][1:] if ' ' in demo[0] else demo[0]} work where people look first",
+            "title": f"Put your {topic_label} work where people look first",
             "rationale": "Your strongest proof is real shipped work. Pin it at the top of your main profile so a "
                          "reviewer sees it in the first few seconds.",
             "suggestedRewrite": f"{intended_signal.rstrip('.')}. See {demo[0]} work pinned above.",
@@ -113,7 +123,7 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
 
     if high:
         headline = (f"{len(high)} thing{'s' if len(high) > 1 else ''} could hurt how {who} reads you. "
-                    f"Start with: {high[0]['title'][0].lower() + high[0]['title'][1:]}.")
+                    f"Start with: {_lower_phrase(high[0]['title'])}.")
     elif fixes:
         headline = (f"Mostly solid. {len(fixes)} thing{'s' if len(fixes) > 1 else ''} worth fixing before {who} looks.")
     else:

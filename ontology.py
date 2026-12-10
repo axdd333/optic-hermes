@@ -598,7 +598,15 @@ def strengths(g: FootprintGraph, limit: int = 4) -> List[str]:
                 by_repo.append((r.label.replace("repo: ", ""), topics))
     by_repo.sort(key=lambda kv: -len(kv[1]))
     for name, topics in by_repo[:2]:
-        t = [x[0].lower() + x[1:] if " " in x else x for x in topics[:3]]
+        def _lower_topic(x: str) -> str:
+            if " " not in x or len(x) < 2 or not x[0].isupper() or not x[1].islower():
+                return x
+            first_word = x.split()[0]
+            if any(c.isupper() for c in first_word[1:]):  # preserve CamelCase like TypeScript
+                return x
+            return x[0].lower() + x[1:]
+
+        t = [_lower_topic(x) for x in topics[:3]]
         out.append(f"{name} is real, shipped proof of {' and '.join(t) if len(t) < 3 else ', '.join(t[:-1]) + ' and ' + t[-1]}.")
     corro = [e for e in g.edges.values() if e.rel == "corroborates"]
     if corro:

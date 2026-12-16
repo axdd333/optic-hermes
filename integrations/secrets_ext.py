@@ -74,6 +74,27 @@ _TEST_PATH_RX = re.compile(
     re.I,
 )
 
+# Vendored third-party trees and public datasets carry values that their upstream projects
+# publish on purpose, such as the public Disqus and Imgur keys in the WhatsMyName site list
+# that Optic itself ships under third_party/. They are not the owner's credentials.
+_PUBLIC_DATASET_RX = re.compile(r"(?:^|/)wmn-data\.json$", re.I)
+_VENDORED_PATH_RX = re.compile(
+    r"(?:^|/)(?:third[_-]?party|vendor(?:ed)?|node_modules|bower_components)(?:/|$)",
+    re.I,
+)
+
+
+def _is_vendored_noise(fpath: str, rule: str) -> bool:
+    """True for known public datasets, and for the noisy generic rule inside vendored trees.
+
+    Provider-specific rules (AWS, GitHub, Stripe, private keys ...) still fire inside
+    vendored trees, so a real credential pasted into third_party/ or vendor/ is still reported.
+    """
+    path = (fpath or "").replace("\\", "/")
+    if _PUBLIC_DATASET_RX.search(path):
+        return True
+    return bool(_VENDORED_PATH_RX.search(path)) and "generic" in (rule or "").lower()
+
 
 def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", prefix: str = "gitsec",
                           timeout_s: float = 10.0):
@@ -81,6 +102,7 @@ def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", p
 
     Skips test fixtures/mock directories and well-known RFC/AWS example placeholders so
     unit-test files (e.g. AKIAIOSFODNN7EXAMPLE in tests/) do not trigger false positives.
+    Also skips public datasets and generic-rule hits in vendored trees (``_is_vendored_noise``).
     """
     import shutil
     import subprocess
@@ -104,6 +126,8 @@ def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", p
             for item in json.loads(raw_out)[:30]:
                 fpath = str(item.get("File") or "").replace("\\", "/")
                 if _TEST_PATH_RX.search(fpath):
+                    continue
+                if _is_vendored_noise(fpath, str(item.get("RuleID") or item.get("Description") or "")):
                     continue
                 match_hint = str(item.get("Match") or "")
                 if "EXAMPLE" in match_hint.upper() or "DUMMY" in match_hint.upper() or "FAKE" in match_hint.upper():

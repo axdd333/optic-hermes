@@ -431,8 +431,11 @@ const OX_CSS = `
   #optic-ox .ox-wizard-main { grid-template-columns: minmax(0, 1fr); }
   #optic-ox .ox-wizard-art { display: none; }
 }
+#optic-ox .ox-crt-busy { animation: ox-crt-busy 1.3s steps(1) infinite; }
+@keyframes ox-crt-busy { 0%, 18%, 40%, 52% { opacity: 1; } 10%, 30%, 46%, 100% { opacity: .2; } }
 @media (prefers-reduced-motion: reduce) {
   #optic-ox .ox-reveal { animation: none; opacity: 1; }
+  #optic-ox .ox-crt-busy { animation: none; }
   #optic-ox .ox-caret, #optic-ox .ox-phase.is-running .ox-phase-mark { animation: none; }
   #optic-ox .ox-progress > i { transition: none; }
 }
@@ -441,6 +444,7 @@ const OX_CSS = `
 /* ── Small Windows 95 kit ─────────────────────────────────────────────── */
 
 function Crt({ size = 16, glyph = 'eye' }) {
+  if (size >= 64) return h(CrtLarge, { key: glyph, size, glyph })
   const rows = GLYPHS[glyph] || GLYPHS.eye
   const px = []
   rows.forEach((row, y) => {
@@ -472,6 +476,429 @@ function Crt({ size = 16, glyph = 'eye' }) {
     h('rect', { x: 3, y: 13, width: 10, height: 2, fill: '#c0c0c0' }),
     h('rect', { x: 3, y: 13, width: 10, height: 1, fill: '#fff' }),
     h('rect', { x: 3, y: 15, width: 10, height: 1, fill: '#000' })
+  )
+}
+
+/* ── The setup wizard's monitor ───────────────────────────────────────────
+   From 64 px up the CRT is drawn from 32x32 pixels, and each step's screen has a
+   little life: the eye looks around and blinks, the lock clicks shut, the globe
+   turns, sand runs. With reduced motion it holds the first frame. */
+const CRT_PAL = {
+  W: '#fff', L: '#dfdfdf', F: '#c0c0c0', S: '#808080', K: '#000',
+  R: '#8b3a12', r: '#7d3410', c: '#3d1707', B: '#b4521f', G: '#3cdc3c', g: '#127812',
+  '#': '#fff1d6', o: '#f2b45a', p: '#2b0f05', '*': '#fff', '+': '#a8481a', '~': '#5e2208',
+  s: 'rgba(0,0,0,.28)'
+}
+const CRT_CASE = [
+  '..WWWWWWWWWWWWWWWWWWWWWWWWWWWW..',
+  '.WLLLLLLLLLLLLLLLLLLLLLLLLLLLSK.',
+  '.WLSSSSSSSSSSSSSSSSSSSSSSSSSWSK.',
+  '.WLSKKKKKKKKKKKKKKKKKKKKKKKLWSK.',
+  '.WLSKcRRRRRRRRRRRRRRRRRRRRcLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKrrrrrrrrrrrrrrrrrrrrrrLWSK.',
+  '.WLSKRRRRRRRRRRRRRRRRRRRRRRLWSK.',
+  '.WLSKcrrrrrrrrrrrrrrrrrrrrcLWSK.',
+  '.WLSLLLLLLLLLLLLLLLLLLLLLLLLWSK.',
+  '.WLWWWWWWWWWWWWWWWWWWWWWWWWWWSK.',
+  '.WLFFBBBBFFFFFFFFFFSFSFSFFGFFSK.',
+  '.WLFFSSSSFFFFFFFFFFFFFFFFFgFFSK.',
+  '.WSSSSSSSSSSSSSSSSSSSSSSSSSSSSK.',
+  '..KKKKKKKKKKKKKKKKKKKKKKKKKKKK..',
+  '............LFFFFFFSK...........',
+  '............LFFFFFFSK...........',
+  '......WWWWWWWWWWWWWWWWWWWWK.....',
+  '......WFFFFFFFFFFFFFFFFFFSK.....',
+  '.......KKKKKKKKKKKKKKKKKKKK.....',
+  '........ssssssssssssssssssss....'
+]
+const CRT_GW = 20
+const CRT_GH = 14
+
+const crtGrid = () => Array.from({ length: CRT_GH }, () => Array(CRT_GW).fill('.'))
+
+/* hand-drawn rows, centred on the glass */
+function crtRows(rows) {
+  const g = crtGrid()
+  const top = Math.floor((CRT_GH - rows.length) / 2)
+  rows.forEach((row, y) => {
+    for (let x = 0; x < CRT_GW; x++) g[top + y][x] = row[x] || '.'
+  })
+  return g
+}
+
+function crtSet(g, cells) {
+  const out = g.map(row => row.slice())
+  for (const [x, y, c] of cells) out[y][x] = c
+  return out
+}
+
+function crtEye(cx = 9.5, lid = 0, closed = false) {
+  const g = crtGrid()
+  const curve = x => Math.round(1.6 * Math.sin((Math.PI * x) / (CRT_GW - 1)))
+  if (closed) {
+    for (let x = 1; x < CRT_GW - 1; x++) g[7 + curve(x)][x] = '#'
+    for (const x of [4, 7, 10, 13, 16]) g[Math.min(CRT_GH - 1, 8 + curve(x))][x] = '#'
+    return g
+  }
+  const arc = x => Math.sqrt(Math.max(0, 12.4 ** 2 - (x + 0.5 - 10) ** 2))
+  const inside = (x, y) =>
+    x >= 0 && x < CRT_GW && y >= 0 && y < CRT_GH && 13.4 - arc(x) + lid * 5.2 < y + 0.5 && y + 0.5 < arc(x) - 0.4
+  for (let y = 0; y < CRT_GH; y++) {
+    for (let x = 0; x < CRT_GW; x++) {
+      if (!inside(x, y)) continue
+      const d = Math.hypot(x - cx, (y + 0.5 - 7) * 1.05)
+      if (d < 1.7) g[y][x] = 'p'
+      else if (d < 3.9) g[y][x] = 'o'
+    }
+  }
+  for (let y = 0; y < CRT_GH; y++) {
+    for (let x = 0; x < CRT_GW; x++) {
+      if (inside(x, y) && (!inside(x + 1, y) || !inside(x - 1, y) || !inside(x, y + 1) || !inside(x, y - 1))) g[y][x] = '#'
+    }
+  }
+  const hx = Math.floor(cx + 1)
+  if (inside(hx, 5) && 'po'.includes(g[5][hx])) g[5][hx] = '*'
+  return g
+}
+
+const CRT_LAND = [
+  '........................',
+  '..##.....###.....###....',
+  '.####...#####...#####...',
+  '.###.....####....####...',
+  '..##......##......#.....',
+  '...#......#......##.....',
+  '...##.....#.......#.....',
+  '....#.............#.....'
+]
+
+function crtGlobe(phase) {
+  const g = crtGrid()
+  const R = 6.5
+  for (let y = 0; y < CRT_GH; y++) {
+    for (let x = 0; x < CRT_GW; x++) {
+      const dx = x - 9.5
+      const dy = y - 6.5
+      const d = Math.hypot(dx, dy)
+      if (d > R) continue
+      if (d > R - 1) {
+        g[y][x] = '#'
+        continue
+      }
+      const phi = Math.asin(Math.max(-1, Math.min(1, dy / R)))
+      const w = R * Math.cos(phi)
+      const lam = w > 0.3 ? Math.asin(Math.max(-1, Math.min(1, dx / w))) : 0
+      const row = Math.min(7, Math.max(0, Math.floor((phi / Math.PI + 0.5) * 8)))
+      const col = Math.floor((lam / Math.PI) * 12 + 24 + phase * 24) % 24
+      g[y][x] = CRT_LAND[row][col] === '#' ? 'o' : '~'
+    }
+  }
+  return g
+}
+
+const CRT_GLASS = [
+  '....############....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '......#......#......',
+  '.......#....#.......',
+  '........#..#........',
+  '.........##.........',
+  '.........##.........',
+  '........#..#........',
+  '.......#....#.......',
+  '......#......#......',
+  '.....#........#.....',
+  '.....#........#.....',
+  '....############....'
+]
+
+function crtHourglass(t) {
+  const g = crtRows(CRT_GLASS)
+  const within = (x, y) => g[y].slice(0, x).includes('#') && g[y].slice(x + 1).includes('#')
+  const top = []
+  const bottom = []
+  for (let y = 1; y < 6; y++) for (let x = 0; x < CRT_GW; x++) if (g[y][x] === '.' && within(x, y)) top.push([x, y])
+  for (let y = 12; y > 7; y--) for (let x = 0; x < CRT_GW; x++) if (g[y][x] === '.' && within(x, y)) bottom.push([x, y])
+  top.sort((a, b) => b[1] - a[1])
+  top.slice(0, Math.round(top.length * (1 - t))).forEach(([x, y]) => (g[y][x] = 'o'))
+  bottom.slice(0, Math.round(bottom.length * t)).forEach(([x, y]) => (g[y][x] = 'o'))
+  if (t > 0 && t < 1) for (let y = 6; y < 12; y++) if (g[y][9] === '.') g[y][9] = 'o'
+  return g
+}
+
+/* a quarter turn clockwise, for the hourglass flipping over */
+function crtTurn(g) {
+  let x0 = CRT_GW
+  let y0 = CRT_GH
+  let x1 = -1
+  let y1 = -1
+  g.forEach((row, y) =>
+    row.forEach((c, x) => {
+      if (c === '.') return
+      x0 = Math.min(x0, x)
+      x1 = Math.max(x1, x)
+      y0 = Math.min(y0, y)
+      y1 = Math.max(y1, y)
+    })
+  )
+  const bw = x1 - x0 + 1
+  const bh = y1 - y0 + 1
+  const out = crtGrid()
+  const ox = Math.floor((CRT_GW - bh) / 2)
+  const oy = Math.floor((CRT_GH - bw) / 2)
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) out[oy + x][ox + bh - 1 - y] = g[y0 + y][x0 + x]
+  return out
+}
+
+const CRT_LOCK_BODY = [
+  '...##############...',
+  '...#ooo*oooooooo#...',
+  '...#oooooppooooo#...',
+  '...#oooooppooooo#...',
+  '...#ooooooppoooo#...',
+  '...#oooooooooooo#...',
+  '...##############...'
+]
+const CRT_LOCKED = crtRows([
+  '',
+  '.......######.......',
+  '......#......#......',
+  '.....#..####..#.....',
+  '.....#.#....#.#.....',
+  '.....#.#....#.#.....',
+  ...CRT_LOCK_BODY.slice(0, 6),
+  CRT_LOCK_BODY[6],
+  ''
+])
+const CRT_UNLOCKED = crtRows([
+  '.......######.......',
+  '......#......#......',
+  '.....#..####..#.....',
+  '.....#.#....#.#.....',
+  '.....#.#.....#......',
+  '.....#.#............',
+  ...CRT_LOCK_BODY,
+  ''
+])
+
+const CRT_BOX = crtRows([
+  '',
+  '.....##########.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....#........#.....',
+  '.....##########.....',
+  '',
+  ''
+])
+const CRT_TICK = [[7, 6], [8, 7], [9, 8], [10, 7], [11, 6], [12, 5], [13, 4], [14, 3], [15, 2], [16, 1]]
+const crtTick = n => crtSet(CRT_BOX, CRT_TICK.slice(0, n).flatMap(([x, y]) => [[x, y, '*'], [x, y + 1, 'o']]))
+
+const CRT_PEOPLE = crtRows([
+  '....###.............',
+  '...#####.......###..',
+  '...#####......#####.',
+  '....###.......#####.',
+  '...#####.......###..',
+  '..#######.....#####.',
+  '..#.###.#....#######',
+  '..#.###.#....#.###.#',
+  '....#.#......#.###.#',
+  '....#.#........#.#..',
+  '....#.#........#.#..',
+  '...##.##......##.##.'
+])
+const CRT_WAVE = crtRows([
+  '....###.......#.....',
+  '...#####......####..',
+  '...#####.....######.',
+  '....###......######.',
+  '...#####.......###..',
+  '..#######.....#####.',
+  '..#.###.#....#####..',
+  '..#.###.#....#.###..',
+  '....#.#......#.###..',
+  '....#.#........#.#..',
+  '....#.#........#.#..',
+  '...##.##......##.##.'
+])
+
+const CRT_CARD = crtRows([
+  '.##################.',
+  '#oooooooooooooooooo#',
+  '#..................#',
+  '#.#####............#',
+  '#.#.o.#..######....#',
+  '#.#ooo#............#',
+  '#.#.o.#..#########.#',
+  '#.#ooo#............#',
+  '#.#####..#####.....#',
+  '#..................#',
+  '.##################.'
+])
+
+const CRT_FOLDER = crtRows([
+  '.#####..............',
+  '#ooooo#.............',
+  '#oooooo##########...',
+  '#oooooooooooooooo#..',
+  '#oooooooooooooooo#..',
+  '#oooooooooooooooo#..',
+  '#oooooooooooooooo#..',
+  '#oooooooooooooooo#..',
+  '#oooooooooooooooo#..',
+  '.################...'
+])
+/* a sheet of paper rising out of the folder */
+function crtPaper(lift) {
+  const cells = []
+  const top = 4 - lift
+  for (let y = top; y < 6; y++) {
+    for (let x = 5; x < 14; x++) {
+      cells.push([x, y, y === top || x === 5 || x === 13 ? '#' : y - top === 2 && x >= 7 && x <= 11 ? '*' : '.'])
+    }
+  }
+  return crtSet(CRT_FOLDER, cells)
+}
+
+const CRT_CLIPBOARD = crtRows([
+  '........####........',
+  '...#####oooo#####...',
+  '...#............#...',
+  '...#.##.#######.#...',
+  '...#............#...',
+  '...#.##.#####...#...',
+  '...#............#...',
+  '...#.##.######..#...',
+  '...#............#...',
+  '...#.##.####....#...',
+  '...#............#...',
+  '...##############...'
+])
+const crtChecked = n =>
+  crtSet(CRT_CLIPBOARD, Array.from({ length: n }, (_, i) => [[5, 4 + 2 * i, '*'], [6, 4 + 2 * i, 'o']]).flat())
+
+const CRT_CROSS = [
+  '.....##......##.....',
+  '......##....##......',
+  '.......##..##.......',
+  '........####........',
+  '.........##.........',
+  '........####........',
+  '.......##..##.......',
+  '......##....##......',
+  '.....##......##.....'
+]
+
+/* frames, a sequence of [frame, ms] to play them in, and the frame to rest on without motion */
+const CRT_ART = (() => {
+  const hourglass = [0, 0.25, 0.5, 0.75, 1].map(crtHourglass)
+  const art = {
+    eye: {
+      frames: [crtEye(), crtEye(6.5), crtEye(12.5), crtEye(9.5, 0.55), crtEye(9.5, 0, true)],
+      seq: [[0, 2600], [1, 700], [0, 450], [2, 700], [0, 1900], [3, 70], [4, 120], [3, 70]]
+    },
+    lock: { frames: [CRT_UNLOCKED, CRT_LOCKED], seq: [[0, 900], [1, 3400]], still: 1 },
+    check: { frames: [CRT_BOX, crtTick(3), crtTick(6), crtTick(10)], seq: [[0, 600], [1, 110], [2, 110], [3, 3600]], still: 3 },
+    people: { frames: [CRT_PEOPLE, CRT_WAVE], seq: [[0, 2200], [1, 240], [0, 240], [1, 240], [0, 240], [1, 240]] },
+    card: { frames: [CRT_CARD, crtSet(CRT_CARD, [[15, 9, '*']])], seq: [[0, 530], [1, 530]] },
+    folder: { frames: [crtPaper(0), crtPaper(2), crtPaper(3)], seq: [[0, 1600], [1, 140], [2, 1300], [1, 140]] },
+    globe: { frames: Array.from({ length: 12 }, (_, i) => crtGlobe(i / 12)), seq: Array.from({ length: 12 }, (_, i) => [i, 220]) },
+    list: { frames: [0, 1, 2, 3, 4].map(crtChecked), seq: [[0, 700], [1, 420], [2, 420], [3, 420], [4, 2600]], still: 4 },
+    hourglass: {
+      frames: [...hourglass, crtTurn(hourglass[4])],
+      seq: [[0, 650], [1, 650], [2, 650], [3, 650], [4, 450], [5, 170]]
+    },
+    cross: {
+      frames: [crtRows(CRT_CROSS), crtRows(CRT_CROSS.map(r => '.' + r.slice(0, -1)))],
+      seq: [[0, 2400], [1, 70], [0, 70], [1, 70]]
+    }
+  }
+  // phosphor bloom: dark glass beside a lit pixel glows a little
+  for (const a of Object.values(art)) {
+    a.frames = a.frames.map(f =>
+      f.map((row, y) =>
+        row.map((c, x) =>
+          c === '.' && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => '#*o'.includes((f[y + dy] || [])[x + dx] || '.'))
+            ? '+'
+            : c
+        )
+      )
+    )
+  }
+  return art
+})()
+
+/* rows of pixels to rects, merging runs of one colour */
+function crtRects(rows, ox, oy, prefix) {
+  const out = []
+  rows.forEach((row, y) => {
+    let x = 0
+    while (x < row.length) {
+      const c = row[x]
+      let n = 1
+      while (x + n < row.length && row[x + n] === c) n++
+      if (c !== '.' && CRT_PAL[c]) {
+        out.push(h('rect', { key: `${prefix}${x}-${y}`, x: ox + x, y: oy + y, width: n, height: 1, fill: CRT_PAL[c] }))
+      }
+      x += n
+    }
+  })
+  return out
+}
+
+let crtCaseRects = null
+
+function CrtLarge({ size, glyph }) {
+  const art = CRT_ART[glyph] || CRT_ART.eye
+  const [calm] = useState(prefersReducedMotion)
+  const [k, setK] = useState(0)
+  useEffect(() => {
+    if (calm || art.seq.length < 2) return undefined
+    let i = 0
+    let timer = setTimeout(function next() {
+      i = (i + 1) % art.seq.length
+      setK(i)
+      timer = setTimeout(next, art.seq[i][1])
+    }, art.seq[0][1])
+    return () => clearTimeout(timer)
+  }, [art, calm])
+  crtCaseRects = crtCaseRects || crtRects(CRT_CASE, 0, 0, 'c')
+  const frame = art.frames[calm ? art.still ?? art.seq[0][0] : (art.seq[k] || art.seq[0])[0]]
+  return h(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 32 32',
+      shapeRendering: 'crispEdges',
+      'aria-hidden': true,
+      style: { display: 'block', flex: 'none' }
+    },
+    ...crtCaseRects,
+    ...crtRects(frame, 6, 5, 'g'),
+    // glare on the glass
+    h('path', { key: 'glare', d: 'M7 5h2v1h-2zM6 6h1v2h-1z', fill: 'rgba(255,255,255,.35)' }),
+    glyph === 'hourglass' ? h('rect', { key: 'busy', className: 'ox-crt-busy', x: 24, y: 22, width: 1, height: 1, fill: '#ffb020' }) : null
   )
 }
 

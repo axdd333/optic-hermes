@@ -254,10 +254,13 @@ def register(ctx) -> None:
             if not (args.yes or _confirm_cli()):
                 print("Optic is for adults auditing only themselves. Nothing was run.")
                 return
-            res = run({"age_18_affirmed": True, "first_party_consent": True, "lenses": args.lens or None,
-                       "handles": args.handles, "website": args.website, "emails": args.email,
-                       "check_breaches": args.breaches, "offline": args.offline,
-                       "first_impressions": not args.no_impressions})
+            from .cli_scene import with_scene
+
+            res = with_scene("Reading your footprint", lambda: run({
+                "age_18_affirmed": True, "first_party_consent": True, "lenses": args.lens or None,
+                "handles": args.handles, "website": args.website, "emails": args.email,
+                "check_breaches": args.breaches, "offline": args.offline,
+                "first_impressions": not args.no_impressions}), enabled=not args.json)
             if args.json:
                 print(json.dumps(compact(res), indent=2, ensure_ascii=False))
                 return
@@ -301,8 +304,9 @@ def register(ctx) -> None:
                 r = wipe_all_data()
                 print(f"Deleted {r['reportsRemoved']} report(s) and your saved profile.")
         elif action == "setup":
-            res = steer.setup_local_model(args.model or None)
-            print("Local model ready." if res.get("ok") else f"Setup failed: {res.get('error')}")
+            from .cli_scene import run_setup
+
+            run_setup(steer, args.model or None)
         elif action == "serve":
             import uvicorn
             from .backend.api import create_app

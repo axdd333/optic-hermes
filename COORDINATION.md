@@ -36,7 +36,7 @@ Existing files (small hooks only; no renames and no reformatting):
 - `steering.py` — optional local backends
 - `__init__.py` — those fields in the compact tool result
 - `desktop/plugin.js` — footprint map and remediation block
-- `plugin.yaml` — version 0.6.0
+- `plugin.yaml` — version 1.0.0
 
 New files:
 

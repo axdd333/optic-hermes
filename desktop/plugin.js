@@ -1,13 +1,15 @@
 /**
- * Optic for Hermes — Human-First Personal Footprint Mirror
+ * Optic for Hermes — compact desktop panel (Windows 95 chrome, rust accents).
  *
- * Calm, editorial design inspired by tryoptic.cc:
- * - Story-first readout ("A mirror, not a score") with plain-English action cards
- * - Progressive disclosure: Readout · What-If Signal Simulator · Connection Map · Accounts & Privacy
- * - Direct one-click "Fix with Hermes" agent dispatch & persistent "Mark done" tracking
- * - Strict 3-step privacy guarantee: 1. Offline local read -> 2. Encrypted temp cleanup -> 3. Public check
+ * Laid out from what the panel is for, not from decoration:
+ *  - One window. Menu bar for rare actions, toolbar for frequent ones, status bar for state.
+ *  - Readout: a one-line summary, first impressions, and a fix list with a details pane.
+ *  - Tabs: Readout · Test a Draft (What-If Signal Simulator) · Connection Map · Accounts & Privacy.
+ *  - "Fix with Hermes" dispatch and persistent "Mark done" tracking.
+ *  - A slow, deliberate Setup wizard: one decision per page, nothing runs until the last page.
+ *  - Privacy order is unchanged: 1. Offline local read -> 2. Encrypted temp cleanup -> 3. Public check.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import {
   PALETTE_AREA,
@@ -18,7 +20,20 @@ import {
   useQueryClient
 } from '@hermes/plugin-sdk'
 
+/* h(type, props, ...children): a small wrapper over the JSX runtime. */
+function h(type, props, ...children) {
+  const p = props ? { ...props } : {}
+  const key = p.key
+  if (key !== undefined) delete p.key
+  if (children.length === 1) p.children = children[0]
+  else if (children.length > 1) p.children = children
+  return children.length > 1 ? jsxs(type, p, key) : jsx(type, p, key)
+}
+const kids = c => (Array.isArray(c) ? c : [c])
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`
+
 const OVERVIEW_KEY = ['plugin-optic', 'overview']
+const SETUP_KEY = 'optic.setup.v1'
 
 const LENS_TABS = [
   {
@@ -26,293 +41,1062 @@ const LENS_TABS = [
     label: 'Recruiter',
     who: 'Recruiters & hiring managers',
     subtitle: 'Does your story hold together from resume to public profiles?',
-    readHeading: 'How a recruiter reads you at a glance'
+    readHeading: 'How a recruiter reads you at a glance',
+    goalHint: 'e.g. Backend engineer who ships reliable systems'
   },
   {
     id: 'founder',
     label: 'Investor',
     who: 'Investors, clients & partners',
     subtitle: 'Do you project one clear narrative backed by shipped work?',
-    readHeading: 'How an investor or buyer reads you at a glance'
+    readHeading: 'How an investor or buyer reads you at a glance',
+    goalHint: 'e.g. Founder with a clear product and real users'
   },
   {
     id: 'visa',
     label: 'Visa Review',
     who: 'Application & consistency reviewers',
     subtitle: 'Do your dates align and is your 5-year account list complete?',
-    readHeading: 'How a consistency reviewer reads your timeline'
+    readHeading: 'How a consistency reviewer reads your timeline',
+    goalHint: 'e.g. One consistent timeline, every account listed'
   },
   {
     id: 'shadow',
     label: 'Anyone Online',
     who: 'A stranger with a search bar',
     subtitle: 'What personal details or separate accounts can someone connect?',
-    readHeading: 'What a stranger can piece together quickly'
+    readHeading: 'What a stranger can piece together quickly',
+    goalHint: 'e.g. Work is easy to find, private life is not'
   }
 ]
-
 const LENS_BY_ID = Object.fromEntries(LENS_TABS.map(t => [t.id, t]))
+const REGIONS = [
+  ['global', 'Global'],
+  ['us', 'US'],
+  ['india', 'India']
+]
+const REGION_IDS = REGIONS.map(r => r[0])
+const VIEWS = [
+  ['readout', 'Readout'],
+  ['simulator', 'Test a Draft'],
+  ['map', 'Connection Map'],
+  ['privacy', 'Accounts & Privacy']
+]
+const PHASES = [
+  ['local', 'Read on this Mac (offline)'],
+  ['purge', 'Erase working copies'],
+  ['external', 'Check what’s public']
+]
 
-const OPTIC_HUMAN_CSS = `
-#optic-human {
-  --op-bg: #F4F3EF;
-  --op-surface: #FFFFFF;
-  --op-surface-subtle: #ECEAE3;
-  --op-ink: #161618;
-  --op-ink-muted: #5C5C63;
-  --op-ink-soft: #85858D;
-  --op-border: rgba(22, 22, 24, 0.10);
-  --op-border-strong: rgba(22, 22, 24, 0.18);
-  --op-obsidian: #141416;
-  --op-sage-bg: #EBF4F0;
-  --op-sage-ink: #235B46;
-  --op-sage-border: #BFE0D2;
-  --op-amber-bg: #FDF5E6;
-  --op-amber-ink: #82520F;
-  --op-amber-border: #EDD4A4;
-  --op-rose-bg: #FDF0EF;
-  --op-rose-ink: #9A2721;
-  --op-rose-border: #F0C2BF;
-  --op-font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-  --op-mono: "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace;
+const SETUP_STEPS = [
+  { id: 'welcome', nav: 'Welcome', glyph: 'eye', title: 'Welcome to Optic Setup' },
+  { id: 'promise', nav: 'Your files', glyph: 'lock', title: 'What happens to your files' },
+  { id: 'consent', nav: 'Consent', glyph: 'check', title: 'Before you start' },
+  { id: 'reader', nav: 'Reader', glyph: 'people', title: 'Who are you preparing for?' },
+  { id: 'accounts', nav: 'Accounts', glyph: 'card', title: 'Your accounts' },
+  { id: 'folders', nav: 'Folders', glyph: 'folder', title: 'Folders to read' },
+  { id: 'web', nav: 'Public check', glyph: 'globe', title: 'Public check' },
+  { id: 'review', nav: 'Review', glyph: 'list', title: 'Ready to run' }
+]
+const RUN_STEP = SETUP_STEPS.length
 
-  min-height: 100%;
-  background: var(--op-bg);
-  color: var(--op-ink);
-  font-family: var(--op-font);
-  font-size: 14px;
-  line-height: 1.55;
-  padding: 28px 24px 56px;
-  box-sizing: border-box;
-  -webkit-font-smoothing: antialiased;
+function loadSetup() {
+  try {
+    const raw = globalThis.localStorage && globalThis.localStorage.getItem(SETUP_KEY)
+    const v = raw ? JSON.parse(raw) : null
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
 }
-#optic-human *, #optic-human *::before, #optic-human *::after {
-  box-sizing: border-box;
+
+function saveSetup(patch) {
+  try {
+    const next = { ...loadSetup(), ...patch, v: 1 }
+    globalThis.localStorage && globalThis.localStorage.setItem(SETUP_KEY, JSON.stringify(next))
+  } catch {
+    /* storage can be unavailable; setup still works for this session */
+  }
 }
-#optic-human .op-shell {
-  max-width: 920px;
-  margin: 0 auto;
+
+function prefersReducedMotion() {
+  try {
+    return Boolean(globalThis.matchMedia && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  } catch {
+    return false
+  }
+}
+
+/* 10x7 screen glyphs for the little CRT icon ('#' = lit pixel). */
+const GLYPHS = {
+  eye: ['..........', '..######..', '.#..##..#.', '#..####..#', '.#..##..#.', '..######..', '..........'],
+  lock: ['...####...', '..#....#..', '..#....#..', '.########.', '.###..###.', '.########.', '..........'],
+  check: ['.........#', '........#.', '.#.....#..', '..#...#...', '...#.#....', '....#.....', '..........'],
+  people: ['.##....##.', '.##....##.', '..........', '####..####', '####..####', '####..####', '..........'],
+  card: ['##########', '#.##.....#', '#.##.###.#', '#....###.#', '#.##.....#', '##########', '..........'],
+  folder: ['.###......', '#...#####.', '#........#', '#........#', '#........#', '##########', '..........'],
+  globe: ['...####...', '..#.##.#..', '.#..##..#.', '.########.', '.#..##..#.', '..#.##.#..', '...####...'],
+  list: ['#.######..', '..........', '#.#######.', '..........', '#.#####...', '..........', '#.######..'],
+  hourglass: ['.########.', '..#....#..', '...#..#...', '....##....', '...#..#...', '..#....#..', '.########.'],
+  cross: ['.#......#.', '..#....#..', '...#..#...', '....##....', '...#..#...', '..#....#..', '.#......#.']
+}
+
+const SVG_URI = s => `url("data:image/svg+xml;utf8,${s.replace(/#/g, '%23')}")`
+const CHECK_SVG = SVG_URI(
+  "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7' shape-rendering='crispEdges'><path fill='black' d='M6 0h1v1h-1zM5 1h2v1h-2zM0 2h1v1h-1zM4 2h3v1h-3zM0 3h2v1h-2zM3 3h3v1h-3zM0 4h5v1h-5zM1 5h3v1h-3zM2 6h1v1h-1z'/></svg>"
+)
+const BTN_FRAME =
+  "<rect width='16' height='16' fill='#c0c0c0'/><rect width='15' height='1' fill='#fff'/><rect width='1' height='15' fill='#fff'/><rect x='1' y='1' width='13' height='1' fill='#dfdfdf'/><rect x='1' y='1' width='1' height='13' fill='#dfdfdf'/><rect x='15' width='1' height='16' fill='#000'/><rect y='15' width='16' height='1' fill='#000'/><rect x='14' y='1' width='1' height='14' fill='#808080'/><rect x='1' y='14' width='14' height='1' fill='#808080'/>"
+const arrowSvg = d =>
+  SVG_URI(
+    `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'>${BTN_FRAME}<path fill='#000' d='${d}'/></svg>`
+  )
+const ARROW_DOWN = arrowSvg('M4 6h7v1h-7zM5 7h5v1h-5zM6 8h3v1h-3zM7 9h1v1h-1z')
+const ARROW_UP = arrowSvg('M7 6h1v1h-1zM6 7h3v1h-3zM5 8h5v1h-5zM4 9h7v1h-7z')
+const ARROW_LEFT = arrowSvg('M6 7h1v1h-1zM7 6h1v3h-1zM8 5h1v5h-1zM9 4h1v7h-1z')
+const ARROW_RIGHT = arrowSvg('M6 4h1v7h-1zM7 5h1v5h-1zM8 6h1v3h-1zM9 7h1v1h-1z')
+
+const OX_CSS = `
+#optic-ox {
+  --ox-face: #c0c0c0;
+  --ox-rust: #8b3a12;
+  --ox-rust-ink: #7a2e0e;
+  --ox-dim: #404040;
+  --ox-tip: #ffffe1;
+  --ox-font: Tahoma, "MS Sans Serif", "Microsoft Sans Serif", Geneva, Verdana, sans-serif;
+  --ox-mono: "Lucida Console", Monaco, "Courier New", monospace;
+  --ox-serif: "Times New Roman", Times, Georgia, serif;
+  --ox-raised: inset -1px -1px #000, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #fff;
+  --ox-btn: inset -1px -1px #000, inset 1px 1px #fff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  --ox-pressed: inset -1px -1px #fff, inset 1px 1px #000, inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  --ox-sunken: inset -1px -1px #fff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #000;
+  --ox-well: inset -1px -1px #fff, inset 1px 1px #808080;
+  --ox-dither: conic-gradient(#fff 25%, #c0c0c0 0 50%, #fff 0 75%, #c0c0c0 0);
+
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-}
-#optic-human .op-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-#optic-human .op-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-#optic-human .op-logo-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--op-obsidian);
-  color: #F4F3EF;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-weight: 700;
-}
-#optic-human .op-card {
-  background: var(--op-surface);
-  border: 1px solid var(--op-border);
-  border-radius: 16px;
-  padding: 22px 24px;
-  box-shadow: 0 1px 3px rgba(20, 20, 22, 0.03);
-}
-#optic-human .op-card-subtle {
-  background: var(--op-surface-subtle);
-  border: 1px solid var(--op-border);
-  border-radius: 14px;
-  padding: 16px 18px;
-}
-#optic-human .op-btn {
-  appearance: none;
-  border: 1px solid var(--op-border-strong);
-  background: var(--op-surface);
-  color: var(--op-ink);
-  font-family: var(--op-font);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 8px 14px;
-  border-radius: 10px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
-  text-decoration: none;
-}
-#optic-human .op-btn:hover:not(:disabled) {
-  background: #F7F6F3;
-  border-color: rgba(22, 22, 24, 0.30);
-}
-#optic-human .op-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-#optic-human .op-btn-primary {
-  background: var(--op-obsidian);
-  border-color: var(--op-obsidian);
-  color: #FFFFFF;
-}
-#optic-human .op-btn-primary:hover:not(:disabled) {
-  background: #27272B;
-  border-color: #27272B;
-}
-#optic-human .op-btn-sage {
-  background: var(--op-sage-bg);
-  border-color: var(--op-sage-border);
-  color: var(--op-sage-ink);
-}
-#optic-human .op-btn-danger {
-  background: var(--op-rose-bg);
-  border-color: var(--op-rose-border);
-  color: var(--op-rose-ink);
-}
-#optic-human .op-btn-sm {
-  font-size: 12px;
-  padding: 5px 11px;
-  border-radius: 8px;
-}
-#optic-human .op-pill-bar {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  background: var(--op-surface-subtle);
-  padding: 4px;
-  border-radius: 12px;
-  border: 1px solid var(--op-border);
-}
-#optic-human .op-pill-tab {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--op-ink-muted);
-  font-family: var(--op-font);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 7px 14px;
-  border-radius: 9px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-#optic-human .op-pill-tab:hover {
-  color: var(--op-ink);
-}
-#optic-human .op-pill-tab[aria-selected="true"] {
-  background: var(--op-surface);
-  color: var(--op-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-#optic-human .op-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 999px;
-  letter-spacing: 0.01em;
-}
-#optic-human .op-badge-rose {
-  background: var(--op-rose-bg);
-  color: var(--op-rose-ink);
-  border: 1px solid var(--op-rose-border);
-}
-#optic-human .op-badge-amber {
-  background: var(--op-amber-bg);
-  color: var(--op-amber-ink);
-  border: 1px solid var(--op-amber-border);
-}
-#optic-human .op-badge-sage {
-  background: var(--op-sage-bg);
-  color: var(--op-sage-ink);
-  border: 1px solid var(--op-sage-border);
-}
-#optic-human .op-badge-neutral {
-  background: var(--op-surface-subtle);
-  color: var(--op-ink-muted);
-  border: 1px solid var(--op-border);
-}
-#optic-human .op-input {
-  width: 100%;
-  border: 1px solid var(--op-border-strong);
-  background: var(--op-surface);
-  color: var(--op-ink);
-  font-family: var(--op-font);
-  font-size: 13px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  outline: none;
-}
-#optic-human .op-input:focus {
-  border-color: var(--op-obsidian);
-  box-shadow: 0 0 0 3px rgba(20, 20, 22, 0.07);
-}
-#optic-human .op-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--op-ink);
-  cursor: pointer;
-  user-select: none;
-}
-#optic-human .op-check-box {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  border: 1.5px solid var(--op-border-strong);
-  background: var(--op-surface);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  color: #FFFFFF;
-  transition: all 0.12s ease;
-}
-#optic-human .op-check[aria-checked="true"] .op-check-box {
-  background: var(--op-obsidian);
-  border-color: var(--op-obsidian);
-}
-#optic-human .op-section-title {
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--op-ink-muted);
-  margin: 0 0 10px;
-}
-#optic-human .op-progress-track {
-  width: 100%;
-  height: 7px;
-  background: var(--op-surface-subtle);
-  border-radius: 999px;
-  overflow: hidden;
-}
-#optic-human .op-progress-fill {
   height: 100%;
-  background: var(--op-obsidian);
-  border-radius: 999px;
-  transition: width 0.3s ease;
+  min-height: 520px;
+  background: var(--ox-face);
+  color: #000;
+  color-scheme: light;
+  font-family: var(--ox-font);
+  font-size: 11px;
+  line-height: 1.32;
+  text-align: left;
+  box-sizing: border-box;
+  cursor: default;
+}
+#optic-ox *, #optic-ox *::before, #optic-ox *::after { box-sizing: border-box; }
+#optic-ox, #optic-ox * { scrollbar-width: auto; scrollbar-color: auto; }
+#optic-ox p { margin: 0; }
+#optic-ox ::selection { background: var(--ox-rust); color: #fff; }
+#optic-ox .ox-dim { color: var(--ox-dim); }
+#optic-ox .ox-grow { flex: 1 1 auto; min-width: 0; }
+#optic-ox .ox-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+#optic-ox .ox-between { justify-content: space-between; }
+#optic-ox .ox-stack { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+#optic-ox .ox-mono { font-family: var(--ox-mono); }
+
+/* Scrollbars */
+#optic-ox ::-webkit-scrollbar { width: 16px; height: 16px; }
+#optic-ox ::-webkit-scrollbar-track { background-color: #dfdfdf; background-image: conic-gradient(#c0c0c0 25%, #fff 0 50%, #c0c0c0 0 75%, #fff 0); background-size: 2px 2px; }
+#optic-ox ::-webkit-scrollbar-thumb { background: #c0c0c0; box-shadow: inset -1px -1px #000, inset 1px 1px #fff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }
+#optic-ox ::-webkit-scrollbar-corner { background: #c0c0c0; }
+#optic-ox ::-webkit-scrollbar-button:single-button { display: block; width: 16px; height: 16px; background-color: #c0c0c0; background-repeat: no-repeat; }
+#optic-ox ::-webkit-scrollbar-button:single-button:vertical:decrement { background-image: ${ARROW_UP}; }
+#optic-ox ::-webkit-scrollbar-button:single-button:vertical:increment { background-image: ${ARROW_DOWN}; }
+#optic-ox ::-webkit-scrollbar-button:single-button:horizontal:decrement { background-image: ${ARROW_LEFT}; }
+#optic-ox ::-webkit-scrollbar-button:single-button:horizontal:increment { background-image: ${ARROW_RIGHT}; }
+
+/* Window frame */
+#optic-ox .ox-window { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 3px; box-shadow: var(--ox-raised); container-type: inline-size; }
+#optic-ox .ox-title { flex: none; display: flex; align-items: center; gap: 4px; height: 18px; padding: 0 2px 0 3px; background: var(--ox-rust); color: #fff; font-weight: bold; -webkit-font-smoothing: none; }
+#optic-ox .ox-title-text { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#optic-ox .ox-title-btn { appearance: none; border: 0; border-radius: 0; margin: 0; width: 16px; height: 14px; padding: 0; background: var(--ox-face); color: #000; box-shadow: var(--ox-btn); font: bold 11px/1 var(--ox-font); display: inline-grid; place-items: center; }
+#optic-ox .ox-title-btn:active { box-shadow: var(--ox-pressed); }
+#optic-ox .ox-title-btn:focus-visible { outline: 1px dotted #000; outline-offset: -3px; }
+
+/* Menus */
+#optic-ox .ox-menubar { flex: none; position: relative; z-index: 30; display: flex; padding: 1px 0 2px; border-bottom: 1px solid #808080; box-shadow: 0 1px 0 #fff; margin-bottom: 1px; -webkit-font-smoothing: none; }
+#optic-ox .ox-menubar-item { position: relative; }
+#optic-ox .ox-menubar-btn { appearance: none; border: 0; border-radius: 0; margin: 0; background: transparent; color: #000; font: inherit; padding: 2px 7px; line-height: 14px; }
+#optic-ox .ox-menubar-btn[aria-expanded="true"], #optic-ox .ox-menubar-btn:focus-visible { background: var(--ox-rust); color: #fff; outline: none; }
+#optic-ox .ox-menu { position: absolute; left: 0; top: 100%; z-index: 40; min-width: 190px; padding: 2px; display: flex; flex-direction: column; background: var(--ox-face); box-shadow: var(--ox-raised); }
+#optic-ox .ox-menu-item { appearance: none; border: 0; border-radius: 0; margin: 0; background: transparent; color: #000; font: inherit; text-align: left; display: grid; grid-template-columns: 18px 1fr; align-items: center; padding: 3px 18px 3px 2px; white-space: nowrap; }
+#optic-ox .ox-menu-item:hover, #optic-ox .ox-menu-item:focus { background: var(--ox-rust); color: #fff; outline: none; }
+#optic-ox .ox-menu-item:disabled { color: #808080; text-shadow: 1px 1px 0 #fff; }
+#optic-ox .ox-menu-item:disabled:hover, #optic-ox .ox-menu-item:disabled:focus { background: var(--ox-rust); color: #808080; text-shadow: none; }
+#optic-ox .ox-menu-mark { text-align: center; font-size: 9px; }
+#optic-ox .ox-menu-sep { height: 2px; margin: 3px 1px; border-top: 1px solid #808080; border-bottom: 1px solid #fff; }
+#optic-ox .ox-menu-head { padding: 3px 4px 1px 20px; color: var(--ox-dim); }
+
+/* Toolbar */
+#optic-ox .ox-toolbar { flex: none; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 3px 2px 4px; border-bottom: 1px solid #808080; box-shadow: 0 1px 0 #fff; margin-bottom: 1px; }
+#optic-ox .ox-tool-sep { align-self: stretch; width: 2px; margin: 1px 2px; border-left: 1px solid #808080; border-right: 1px solid #fff; }
+#optic-ox .ox-toolbar label { display: inline-flex; align-items: center; gap: 4px; }
+#optic-ox .ox-toolbar .ox-select { width: auto; min-width: 112px; }
+
+/* Buttons */
+#optic-ox .ox-btn { appearance: none; border: 0; border-radius: 0; margin: 0; background: var(--ox-face); color: #000; font: inherit; min-width: 75px; height: 23px; padding: 0 10px; box-shadow: var(--ox-btn); display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; text-decoration: none; -webkit-font-smoothing: none; }
+#optic-ox .ox-btn:active:not(:disabled) { box-shadow: var(--ox-pressed); padding: 1px 9px 0 11px; }
+#optic-ox .ox-btn:focus-visible { outline: 1px dotted #000; outline-offset: -4px; }
+#optic-ox .ox-btn:disabled { color: #808080; text-shadow: 1px 1px 0 #fff; }
+#optic-ox .ox-btn-default { box-shadow: 0 0 0 1px #000, var(--ox-btn); margin: 1px; }
+#optic-ox .ox-btn-default:active:not(:disabled) { box-shadow: 0 0 0 1px #000, var(--ox-pressed); }
+#optic-ox .ox-btn-sm { min-width: 0; height: 19px; padding: 0 7px; }
+#optic-ox .ox-btn-sm:active:not(:disabled) { padding: 1px 6px 0 8px; }
+#optic-ox .ox-btn[aria-pressed="true"] { box-shadow: var(--ox-pressed); background-image: var(--ox-dither); background-size: 2px 2px; padding: 1px 6px 0 8px; }
+#optic-ox .ox-link { color: var(--ox-rust-ink); text-decoration: underline; cursor: pointer; }
+#optic-ox .ox-link:focus-visible { outline: 1px dotted #000; }
+
+/* Fields */
+#optic-ox .ox-input, #optic-ox .ox-select, #optic-ox .ox-textarea { appearance: none; border: 0; border-radius: 0; margin: 0; width: 100%; min-width: 0; height: 21px; padding: 3px 5px; background: #fff; color: #000; font: inherit; box-shadow: var(--ox-sunken); outline: none; }
+#optic-ox .ox-textarea { height: auto; resize: vertical; line-height: 1.35; padding: 4px 5px; }
+#optic-ox .ox-select { padding-right: 22px; background-image: ${ARROW_DOWN}; background-repeat: no-repeat; background-position: right 2px center; }
+#optic-ox .ox-input::placeholder, #optic-ox .ox-textarea::placeholder { color: #808080; }
+#optic-ox .ox-input:disabled { background: var(--ox-face); color: #808080; }
+#optic-ox .ox-check, #optic-ox .ox-radio { display: inline-flex; align-items: flex-start; gap: 6px; min-width: 0; }
+#optic-ox .ox-check input, #optic-ox .ox-radio input { appearance: none; margin: 0; flex: none; width: 13px; height: 13px; background: #fff; box-shadow: var(--ox-sunken); }
+#optic-ox .ox-check input:checked { background-image: ${CHECK_SVG}; background-repeat: no-repeat; background-position: center; }
+#optic-ox .ox-check input:disabled { background-color: var(--ox-face); }
+#optic-ox .ox-check.is-disabled { color: #808080; text-shadow: 1px 1px 0 #fff; }
+#optic-ox .ox-radio input { width: 12px; height: 12px; border-radius: 50%; margin-top: 1px; }
+#optic-ox .ox-radio input:checked { background-image: radial-gradient(circle, #000 0 2px, transparent 2.6px); }
+#optic-ox .ox-check input:focus-visible + span, #optic-ox .ox-radio input:focus-visible + span { outline: 1px dotted #000; outline-offset: 1px; }
+#optic-ox .ox-form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 8px; align-items: center; }
+#optic-ox .ox-label { display: block; margin-bottom: 2px; }
+
+/* Tabs */
+#optic-ox .ox-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 5px 3px 2px; }
+#optic-ox .ox-tabs { flex: none; position: relative; z-index: 2; display: flex; align-items: flex-end; padding-left: 3px; margin-bottom: -2px; }
+#optic-ox .ox-tab { appearance: none; border: 0; margin: 2px 0 2px; background: var(--ox-face); color: #000; font: inherit; padding: 3px 9px 2px; border-radius: 3px 3px 0 0; box-shadow: inset 1px 1px 0 #fff, inset -1px 0 0 #000, inset -2px 0 0 #808080, inset 2px 2px 0 #dfdfdf; -webkit-font-smoothing: none; white-space: nowrap; }
+#optic-ox .ox-tab[aria-selected="true"] { position: relative; z-index: 3; margin: 0 -2px 0; padding: 4px 11px 5px; }
+#optic-ox .ox-tab:focus-visible { outline: 1px dotted #000; outline-offset: -4px; }
+#optic-ox .ox-tabpanel { position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; display: flex; padding: 3px; background: var(--ox-face); box-shadow: var(--ox-raised); }
+#optic-ox .ox-scroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; padding: 7px 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+
+/* Group boxes */
+#optic-ox .ox-group { position: relative; min-width: 0; margin: 6px 0 0; padding: 12px 8px 8px; border: 1px solid #808080; box-shadow: inset 1px 1px 0 #fff, 1px 1px 0 #fff; display: flex; flex-direction: column; gap: 6px; }
+#optic-ox .ox-group-label { position: absolute; top: -7px; left: 7px; max-width: calc(100% - 14px); padding: 0 3px; background: var(--ox-face); line-height: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#optic-ox .ox-group-right { position: absolute; top: -10px; right: 7px; padding: 0 2px; background: var(--ox-face); }
+#optic-ox .ox-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; }
+#optic-ox .ox-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+@container (min-width: 840px) {
+  #optic-ox .ox-cols { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+}
+
+/* Content pieces */
+#optic-ox .ox-headline { font-size: 12px; font-weight: bold; line-height: 1.35; }
+#optic-ox .ox-chip { display: inline-block; padding: 0 5px; background: #fff; box-shadow: var(--ox-well); line-height: 15px; }
+#optic-ox .ox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+#optic-ox .ox-goal { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding-top: 5px; border-top: 1px solid #808080; box-shadow: inset 0 1px 0 #fff; }
+#optic-ox .ox-tip { background: var(--ox-tip); border: 1px solid #000; padding: 3px 6px; }
+#optic-ox .ox-alert { display: flex; gap: 8px; align-items: flex-start; }
+#optic-ox .ox-sunk-note { background: #fff; box-shadow: var(--ox-sunken); padding: 5px 7px; display: flex; flex-direction: column; gap: 4px; }
+#optic-ox .ox-reads { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; }
+#optic-ox .ox-read { background: #fff; box-shadow: var(--ox-sunken); padding: 5px 7px; display: flex; flex-direction: column; gap: 3px; }
+#optic-ox .ox-read-h { font-weight: bold; display: flex; align-items: center; gap: 5px; }
+#optic-ox .ox-led { display: inline-block; flex: none; width: 7px; height: 7px; outline: 1px solid #000; background: #808080; }
+#optic-ox .ox-led.is-high { background: #c0280c; }
+#optic-ox .ox-led.is-med { background: #d8a800; }
+#optic-ox .ox-led.is-good { background: #008000; }
+#optic-ox .ox-checks { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+#optic-ox .ox-checks li { display: flex; align-items: baseline; gap: 6px; }
+#optic-ox .ox-checks li.is-info { color: #404040; }
+#optic-ox .ox-checks li .ox-led { transform: translateY(-1px); }
+#optic-ox .ox-details { background: #fff; box-shadow: var(--ox-sunken); padding: 6px 8px 7px; display: flex; flex-direction: column; gap: 5px; }
+#optic-ox .ox-details-title { font-weight: bold; }
+#optic-ox .ox-list-items { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+#optic-ox .ox-list-items > li { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 4px; }
+#optic-ox .ox-links { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+#optic-ox .ox-sub { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid #808080; box-shadow: inset 0 1px 0 #fff; }
+#optic-ox .ox-code { font-family: var(--ox-mono); background: #fff; box-shadow: var(--ox-well); padding: 2px 6px; }
+#optic-ox .ox-empty { display: flex; gap: 12px; align-items: flex-start; }
+#optic-ox .ox-chain { background: #fff; box-shadow: var(--ox-well); padding: 3px 6px; }
+
+/* List view */
+#optic-ox .ox-list { background: #fff; box-shadow: var(--ox-sunken); padding: 2px; overflow: auto; min-height: 0; }
+#optic-ox .ox-list table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+#optic-ox .ox-list th { position: sticky; top: 0; z-index: 1; height: 18px; padding: 1px 6px; background: var(--ox-face); box-shadow: inset -1px -1px #000, inset 1px 1px #fff, inset -2px -2px #808080; font-weight: normal; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-font-smoothing: none; }
+#optic-ox .ox-list td { height: 18px; padding: 1px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#optic-ox .ox-list tbody tr[aria-selected="true"] td { background: var(--ox-rust); color: #fff; }
+#optic-ox .ox-list tbody tr[aria-selected="true"] .ox-led { outline-color: #fff; }
+#optic-ox .ox-list tbody tr:focus { outline: none; }
+#optic-ox .ox-list tbody tr:focus-visible td { box-shadow: inset 0 1px 0 #000, inset 0 -1px 0 #000; }
+#optic-ox .ox-list td .ox-btn { height: 16px; }
+#optic-ox .ox-cell-lead { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Progress and phases */
+#optic-ox .ox-progress { height: 16px; padding: 2px; background: var(--ox-face); box-shadow: var(--ox-well); }
+#optic-ox .ox-progress > i { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--ox-rust) 0 8px, transparent 8px 10px); transition: width .4s steps(6, end); }
+#optic-ox .ox-phases { display: grid; gap: 3px; }
+#optic-ox .ox-phase { display: grid; grid-template-columns: 14px minmax(140px, max-content) minmax(0, 1fr); gap: 6px; align-items: baseline; }
+#optic-ox .ox-phase-mark { font-weight: bold; text-align: center; }
+#optic-ox .ox-phase.is-running .ox-phase-mark { color: var(--ox-rust); animation: ox-blink 1s steps(2, start) infinite; }
+#optic-ox .ox-phase.is-running .ox-phase-label { font-weight: bold; }
+#optic-ox .ox-phase.is-pending, #optic-ox .ox-phase.is-skipped { color: var(--ox-dim); }
+#optic-ox .ox-phase-detail { color: var(--ox-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#optic-ox .ox-now { font-family: var(--ox-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#optic-ox .ox-caret { animation: ox-blink 1s steps(2, start) infinite; }
+@keyframes ox-blink { to { visibility: hidden; } }
+
+/* Status bar */
+#optic-ox .ox-status { flex: none; display: flex; gap: 2px; margin-top: 2px; }
+#optic-ox .ox-status > div { height: 19px; padding: 0 6px; box-shadow: var(--ox-well); display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; -webkit-font-smoothing: none; }
+#optic-ox .ox-status > .ox-grow { flex: 1 1 auto; }
+#optic-ox .ox-status .ox-progress { width: 130px; height: 13px; flex: none; }
+@container (max-width: 680px) {
+  #optic-ox .ox-status > .ox-opt { display: none; }
+}
+
+/* Map */
+#optic-ox .ox-map { display: flex; flex-direction: column; gap: 6px; }
+#optic-ox .ox-map-canvas { background: #fff; box-shadow: var(--ox-sunken); padding: 4px; overflow: auto; }
+#optic-ox .ox-map-canvas svg { display: block; min-width: 680px; font-family: var(--ox-font); }
+#optic-ox .ox-map-legend { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; margin-left: auto; }
+#optic-ox .ox-map-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; outline: 1px solid #000; }
+#optic-ox .ox-node { cursor: pointer; outline: none; }
+#optic-ox .ox-node:focus-visible rect:first-of-type { stroke: #000; stroke-dasharray: 1 1; }
+
+/* Dialogs */
+#optic-ox .ox-modal { position: absolute; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 16px; }
+#optic-ox .ox-dialog { display: flex; flex-direction: column; max-width: 100%; padding: 3px; background: var(--ox-face); box-shadow: var(--ox-raised); }
+#optic-ox .ox-msgbox { width: min(430px, 100%); }
+#optic-ox .ox-msg-body { display: flex; gap: 12px; align-items: flex-start; padding: 14px 12px 10px; }
+#optic-ox .ox-msg-text { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; min-width: 0; }
+#optic-ox .ox-msg-actions { display: flex; justify-content: center; gap: 6px; padding: 2px 10px 10px; }
+
+/* Setup */
+#optic-ox .ox-setup { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 14px 18px 10px; background: linear-gradient(180deg, #b4521f 0%, #7a2e0e 36%, #2e1005 78%, #160702 100%); container-type: inline-size; }
+#optic-ox .ox-setup-brand { color: #fff; font: italic bold 30px/1.1 var(--ox-serif); letter-spacing: .3px; text-shadow: 3px 3px 0 #000; }
+#optic-ox .ox-setup-stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; padding: 14px 0; }
+#optic-ox .ox-wizard { width: min(720px, 100%); }
+#optic-ox .ox-wizard-main { display: grid; grid-template-columns: 168px minmax(0, 1fr); min-height: 340px; }
+#optic-ox .ox-wizard-art { margin: 8px 0 8px 8px; padding: 14px 10px; display: flex; flex-direction: column; align-items: center; gap: 14px; background: linear-gradient(180deg, #8b3a12 0%, #4a1907 100%); box-shadow: var(--ox-well); color: #f6e2d4; }
+#optic-ox .ox-wizard-steps { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; gap: 3px; }
+#optic-ox .ox-wizard-steps li { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 3px; opacity: .62; }
+#optic-ox .ox-wizard-steps li.is-done { opacity: .9; }
+#optic-ox .ox-wizard-steps li.is-current { opacity: 1; color: #fff; font-weight: bold; }
+#optic-ox .ox-wizard-page { min-width: 0; padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 8px; outline: none; }
+#optic-ox .ox-wizard-title { margin: 0 0 2px; font-size: 13px; font-weight: bold; }
+#optic-ox .ox-lede { font-size: 12px; }
+#optic-ox .ox-wizard-nav { display: flex; align-items: center; gap: 6px; padding: 8px 10px 10px; }
+#optic-ox .ox-sep { height: 2px; margin: 0 8px; border-top: 1px solid #808080; border-bottom: 1px solid #fff; }
+#optic-ox .ox-gap-left { margin-left: 8px; }
+#optic-ox .ox-promise { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 7px; align-items: start; }
+#optic-ox .ox-num { width: 17px; height: 17px; display: grid; place-items: center; background: var(--ox-rust); color: #fff; font-weight: bold; box-shadow: inset -1px -1px #000, inset 1px 1px #d27a4a; }
+#optic-ox .ox-radios { display: grid; gap: 5px; padding: 2px 0; }
+#optic-ox .ox-indent { padding-left: 19px; }
+#optic-ox .ox-review { background: #fff; box-shadow: var(--ox-sunken); padding: 4px 7px; }
+#optic-ox .ox-review table { border-collapse: collapse; width: 100%; }
+#optic-ox .ox-review th { width: 1%; padding: 1px 12px 1px 0; color: var(--ox-dim); font-weight: normal; text-align: left; white-space: nowrap; vertical-align: top; }
+#optic-ox .ox-review td { padding: 1px 0; }
+#optic-ox .ox-drop { position: relative; }
+#optic-ox .ox-drop.is-over { outline: 2px dashed var(--ox-rust); outline-offset: 2px; }
+#optic-ox .ox-drop-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 225, 0.92); font-weight: bold; pointer-events: none; }
+#optic-ox .ox-note { line-height: 15px; }
+#optic-ox .ox-note.is-err { color: #a00000; }
+#optic-ox .ox-pending { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; background: var(--ox-tip); border: 1px solid #000; }
+#optic-ox .ox-pending .ox-row { flex-wrap: nowrap; }
+#optic-ox .ox-pending .ox-select { width: 132px; flex: 0 0 auto; }
+#optic-ox .ox-suggest { flex-wrap: nowrap; align-items: baseline; margin-top: 3px; }
+#optic-ox .ox-suggest q { font-style: italic; }
+#optic-ox .ox-suggest > .ox-dim { flex: 0 0 auto; white-space: nowrap; }
+#optic-ox .ox-reveal { opacity: 0; animation: ox-reveal .36s steps(4, end) forwards; }
+@keyframes ox-reveal { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@container (max-width: 440px) {
+  #optic-ox .ox-wizard-main { grid-template-columns: minmax(0, 1fr); }
+  #optic-ox .ox-wizard-art { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #optic-ox .ox-reveal { animation: none; opacity: 1; }
+  #optic-ox .ox-caret, #optic-ox .ox-phase.is-running .ox-phase-mark { animation: none; }
+  #optic-ox .ox-progress > i { transition: none; }
 }
 `
 
-/* ── Topology Map Helpers (Warm Human-First 4-Column Connection Map) ── */
+/* ── Small Windows 95 kit ─────────────────────────────────────────────── */
+
+function Crt({ size = 16, glyph = 'eye' }) {
+  const rows = GLYPHS[glyph] || GLYPHS.eye
+  const px = []
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] === '#') px.push(h('rect', { key: `${x}-${y}`, x: 3 + x, y: 3 + y, width: 1, height: 1, fill: '#fff' }))
+    }
+  })
+  return h(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 16 16',
+      shapeRendering: 'crispEdges',
+      'aria-hidden': true,
+      style: { display: 'block', flex: 'none' }
+    },
+    h('rect', { x: 1, y: 0, width: 14, height: 12, fill: '#c0c0c0' }),
+    h('rect', { x: 1, y: 0, width: 14, height: 1, fill: '#fff' }),
+    h('rect', { x: 1, y: 0, width: 1, height: 12, fill: '#fff' }),
+    h('rect', { x: 14, y: 0, width: 1, height: 12, fill: '#000' }),
+    h('rect', { x: 1, y: 11, width: 14, height: 1, fill: '#000' }),
+    h('rect', { x: 13, y: 1, width: 1, height: 10, fill: '#808080' }),
+    h('rect', { x: 2, y: 10, width: 11, height: 1, fill: '#808080' }),
+    h('rect', { x: 2, y: 2, width: 12, height: 8, fill: '#808080' }),
+    h('rect', { x: 3, y: 3, width: 10, height: 7, fill: '#8b3a12' }),
+    ...px,
+    h('rect', { x: 6, y: 12, width: 4, height: 1, fill: '#808080' }),
+    h('rect', { x: 3, y: 13, width: 10, height: 2, fill: '#c0c0c0' }),
+    h('rect', { x: 3, y: 13, width: 10, height: 1, fill: '#fff' }),
+    h('rect', { x: 3, y: 15, width: 10, height: 1, fill: '#000' })
+  )
+}
+
+function MsgIcon({ kind = 'info', size = 32 }) {
+  if (kind === 'info') return h(Crt, { size, glyph: 'eye' })
+  const common = { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': true, style: { display: 'block', flex: 'none' } }
+  if (kind === 'warn') {
+    return h(
+      'svg',
+      common,
+      h('path', { d: 'M16 2.5 L30 29 H2 Z', fill: '#ffd800', stroke: '#000', strokeWidth: 1.5, strokeLinejoin: 'round' }),
+      h('rect', { x: 14.5, y: 10, width: 3, height: 11, fill: '#000' }),
+      h('rect', { x: 14.5, y: 23, width: 3, height: 3, fill: '#000' })
+    )
+  }
+  if (kind === 'error') {
+    return h(
+      'svg',
+      common,
+      h('circle', { cx: 16, cy: 16, r: 14, fill: '#c00000', stroke: '#000', strokeWidth: 1 }),
+      h('path', { d: 'M10.5 10.5 L21.5 21.5 M21.5 10.5 L10.5 21.5', stroke: '#fff', strokeWidth: 3.5, strokeLinecap: 'square' })
+    )
+  }
+  return h(
+    'svg',
+    common,
+    h('circle', { cx: 16, cy: 16, r: 14, fill: '#fff', stroke: '#000', strokeWidth: 1 }),
+    h('text', { x: 16, y: 23, textAnchor: 'middle', fontSize: 20, fontWeight: 'bold', fontFamily: 'Times New Roman, serif', fill: '#8b3a12' }, '?')
+  )
+}
+
+function PlayGlyph() {
+  return h(
+    'svg',
+    { width: 9, height: 9, viewBox: '0 0 9 9', shapeRendering: 'crispEdges', 'aria-hidden': true },
+    h('path', { d: 'M1 0h1v9h-1zM2 1h1v7h-1zM3 2h1v5h-1zM4 3h1v3h-1zM5 4h1v1h-1z', fill: 'currentColor' })
+  )
+}
+
+function Btn({ children, onClick, disabled, primary, small, title, pressed, className = '', id, label, keys }) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      id,
+      className: `ox-btn${primary ? ' ox-btn-default' : ''}${small ? ' ox-btn-sm' : ''}${className ? ` ${className}` : ''}`,
+      onClick,
+      disabled,
+      title,
+      'aria-label': label,
+      'aria-keyshortcuts': keys,
+      'aria-pressed': pressed === undefined ? undefined : Boolean(pressed)
+    },
+    children
+  )
+}
+
+function Check({ checked, onChange, label, disabled }) {
+  return h(
+    'label',
+    { className: `ox-check${disabled ? ' is-disabled' : ''}` },
+    h('input', { type: 'checkbox', checked: Boolean(checked), disabled, onChange: e => onChange(e.target.checked) }),
+    h('span', null, label)
+  )
+}
+
+function Radio({ name, checked, onChange, label, sub }) {
+  return h(
+    'label',
+    { className: 'ox-radio' },
+    h('input', { type: 'radio', name, checked: Boolean(checked), onChange: () => onChange() }),
+    h('span', null, h('span', null, label), sub ? h('span', { className: 'ox-dim' }, ` — ${sub}`) : null)
+  )
+}
+
+function Group({ label, right, children, className = '' }) {
+  return h(
+    'section',
+    { className: `ox-group${className ? ` ${className}` : ''}`, 'aria-label': typeof label === 'string' ? label : undefined },
+    label ? h('div', { className: 'ox-group-label' }, label) : null,
+    right ? h('div', { className: 'ox-group-right' }, right) : null,
+    ...kids(children)
+  )
+}
+
+function Select({ id, value, onChange, options, label }) {
+  return h(
+    'select',
+    { id, className: 'ox-select', value, onChange: e => onChange(e.target.value), 'aria-label': label },
+    options.map(([v, text]) => h('option', { key: v, value: v }, text))
+  )
+}
+
+function TitleBar({ title, glyph = 'eye', onHelp, onClose }) {
+  return h(
+    'div',
+    { className: 'ox-title' },
+    h(Crt, { size: 16, glyph }),
+    h('span', { className: 'ox-title-text' }, title),
+    onHelp ? h('button', { type: 'button', className: 'ox-title-btn', onClick: onHelp, title: 'About Optic', 'aria-label': 'About Optic' }, '?') : null,
+    onClose ? h('button', { type: 'button', className: 'ox-title-btn', onClick: onClose, title: 'Close', 'aria-label': 'Close' }, '×') : null
+  )
+}
+
+function Progress({ value }) {
+  const v = Math.max(0, Math.min(100, Number(value) || 0))
+  return h(
+    'div',
+    { className: 'ox-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': v },
+    h('i', { style: { width: `${v}%` } })
+  )
+}
+
+function PhaseList({ phaseStates, runExternal }) {
+  const ps = phaseStates || {}
+  return h(
+    'div',
+    { className: 'ox-phases' },
+    PHASES.map(([id, label], i) => {
+      const st = (ps[id] && ps[id].status) || (id === 'external' && !runExternal ? 'skipped' : 'pending')
+      const mark =
+        st === 'done' ? '✓' : st === 'running' ? '►' : st === 'skipped' ? '–' : st === 'failed' ? '✕' : '·'
+      const detail = (ps[id] && ps[id].detail) || (st === 'skipped' ? 'Skipped (offline check)' : 'Waiting')
+      return h(
+        'div',
+        { key: id, className: `ox-phase is-${st}` },
+        h('span', { className: 'ox-phase-mark', 'aria-hidden': true }, mark),
+        h('span', { className: 'ox-phase-label' }, `${i + 1}. ${label}`),
+        h('span', { className: 'ox-phase-detail', title: detail }, detail)
+      )
+    })
+  )
+}
+
+function ListView({ columns, rows, selectedKey, onSelect, empty, maxHeight, label }) {
+  const focusRow = (el, j) => {
+    const tbody = el && el.parentElement
+    const row = tbody && tbody.children[j]
+    if (row) row.focus()
+  }
+  return h(
+    'div',
+    { className: 'ox-list', style: maxHeight ? { maxHeight } : undefined },
+    h(
+      'table',
+      { 'aria-label': label },
+      h('colgroup', null, columns.map(c => h('col', { key: c.key, style: c.width ? { width: c.width } : undefined }))),
+      h('thead', null, h('tr', null, columns.map(c => h('th', { key: c.key, scope: 'col' }, c.label)))),
+      h(
+        'tbody',
+        null,
+        rows.length === 0
+          ? h('tr', null, h('td', { colSpan: columns.length, className: 'ox-dim' }, empty || 'Nothing here.'))
+          : rows.map((r, i) => {
+              const selected = onSelect ? selectedKey === r.key : undefined
+              return h(
+                'tr',
+                {
+                  key: r.key,
+                  'aria-selected': selected,
+                  tabIndex: onSelect ? (selected || (!selectedKey && i === 0) ? 0 : -1) : undefined,
+                  onClick: onSelect ? () => onSelect(r.key) : undefined,
+                  onKeyDown: onSelect
+                    ? e => {
+                        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                        e.preventDefault()
+                        const j = Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))
+                        onSelect(rows[j].key)
+                        focusRow(e.currentTarget, j)
+                      }
+                    : undefined
+                },
+                columns.map(c =>
+                  h('td', { key: c.key, title: c.title ? c.title(r) : undefined }, c.render ? c.render(r) : r[c.key])
+                )
+              )
+            })
+      )
+    )
+  )
+}
+
+function MenuBar({ menus }) {
+  const [open, setOpen] = useState(null)
+  const rootRef = useRef(null)
+  const focusFirst = useRef(false)
+
+  useEffect(() => {
+    if (!open) return undefined
+    if (focusFirst.current) {
+      focusFirst.current = false
+      const first = rootRef.current && rootRef.current.querySelector('.ox-menu .ox-menu-item:not(:disabled)')
+      if (first) first.focus()
+    }
+    const onDown = e => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  function items() {
+    return Array.from((rootRef.current && rootRef.current.querySelectorAll('.ox-menu .ox-menu-item:not(:disabled)')) || [])
+  }
+  function move(dir) {
+    const list = items()
+    if (!list.length) return
+    const idx = list.indexOf(document.activeElement)
+    list[(idx + dir + list.length) % list.length].focus()
+  }
+  function switchMenu(dir) {
+    const i = menus.findIndex(m => m.id === open)
+    focusFirst.current = true
+    setOpen(menus[(i + dir + menus.length) % menus.length].id)
+  }
+  function closeTo(id) {
+    setOpen(null)
+    const btn = rootRef.current && rootRef.current.querySelector(`[data-menu="${id}"]`)
+    if (btn) btn.focus()
+  }
+
+  return h(
+    'div',
+    { className: 'ox-menubar', role: 'menubar', ref: rootRef },
+    menus.map(m =>
+      h(
+        'div',
+        { key: m.id, className: 'ox-menubar-item' },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'ox-menubar-btn',
+            'data-menu': m.id,
+            'aria-haspopup': 'menu',
+            'aria-expanded': open === m.id,
+            onClick: () => setOpen(open === m.id ? null : m.id),
+            onMouseEnter: () => {
+              if (open && open !== m.id) setOpen(m.id)
+            },
+            onKeyDown: e => {
+              if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                if (open === m.id) {
+                  const first = items()[0]
+                  if (first) first.focus()
+                } else {
+                  focusFirst.current = true
+                  setOpen(m.id)
+                }
+              } else if (e.key === 'Escape') {
+                setOpen(null)
+              }
+            }
+          },
+          m.label
+        ),
+        open === m.id
+          ? h(
+              'div',
+              {
+                className: 'ox-menu',
+                role: 'menu',
+                'aria-label': m.label,
+                onKeyDown: e => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    move(1)
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    move(-1)
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    switchMenu(1)
+                  } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault()
+                    switchMenu(-1)
+                  } else if (e.key === 'Escape' || e.key === 'Tab') {
+                    e.preventDefault()
+                    closeTo(m.id)
+                  }
+                }
+              },
+              m.items.map((it, i) => {
+                if (it === '-') return h('div', { key: `s${i}`, className: 'ox-menu-sep', role: 'separator' })
+                if (it.header) return h('div', { key: `h${i}`, className: 'ox-menu-head', role: 'presentation' }, it.header)
+                const role = it.radio ? 'menuitemradio' : it.checkbox ? 'menuitemcheckbox' : 'menuitem'
+                return h(
+                  'button',
+                  {
+                    key: `i${i}`,
+                    type: 'button',
+                    role,
+                    className: 'ox-menu-item',
+                    disabled: it.disabled,
+                    'aria-checked': it.radio || it.checkbox ? Boolean(it.checked) : undefined,
+                    onClick: () => {
+                      setOpen(null)
+                      if (it.onSelect) it.onSelect()
+                    }
+                  },
+                  h('span', { className: 'ox-menu-mark', 'aria-hidden': true }, it.checked ? (it.radio ? '●' : '✔') : ''),
+                  h('span', null, it.label)
+                )
+              })
+            )
+          : null
+      )
+    )
+  )
+}
+
+function Tabs({ tabs, active, onChange, panelId }) {
+  return h(
+    'div',
+    { className: 'ox-tabs', role: 'tablist', 'aria-label': 'Optic views' },
+    tabs.map(([id, label], i) =>
+      h(
+        'button',
+        {
+          key: id,
+          type: 'button',
+          role: 'tab',
+          id: `ox-tab-${id}`,
+          className: 'ox-tab',
+          'aria-selected': active === id,
+          'aria-controls': panelId,
+          tabIndex: active === id ? 0 : -1,
+          onClick: () => onChange(id),
+          onKeyDown: e => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+            e.preventDefault()
+            const j = (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+            onChange(tabs[j][0])
+            const next = e.currentTarget.parentElement && e.currentTarget.parentElement.children[j]
+            if (next) next.focus()
+          }
+        },
+        label
+      )
+    )
+  )
+}
+
+function MsgBox({ title = 'Optic', icon = 'info', children, buttons, onClose, defaultIndex = 0 }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const el = ref.current
+    const b = el && (el.querySelector('.ox-msg-actions .ox-btn-default') || el.querySelector('.ox-msg-actions .ox-btn'))
+    if (b) b.focus()
+  }, [])
+  return h(
+    'div',
+    {
+      className: 'ox-modal',
+      onKeyDown: e => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          onClose()
+        }
+      }
+    },
+    h(
+      'div',
+      { className: 'ox-dialog ox-msgbox', role: 'alertdialog', 'aria-modal': true, 'aria-label': title, ref },
+      h(TitleBar, { title, onClose }),
+      h('div', { className: 'ox-msg-body' }, h(MsgIcon, { kind: icon }), h('div', { className: 'ox-msg-text' }, ...kids(children))),
+      h(
+        'div',
+        { className: 'ox-msg-actions' },
+        buttons.map((b, i) => h(Btn, { key: b.label, primary: i === defaultIndex, onClick: b.onClick }, b.label))
+      )
+    )
+  )
+}
+
+/* ── Inline status line under an input ─────────────────────────────── */
+function Note({ msg }) {
+  if (!msg) return null
+  const good = msg.good !== undefined ? msg.good : msg.ok ? msg.text : ''
+  const bad = msg.bad !== undefined ? msg.bad : msg.ok ? '' : msg.text
+  if (!good && !bad) return null
+  return h(
+    'div',
+    { className: 'ox-stack', style: { gap: 1 } },
+    good ? h('div', { className: 'ox-note', role: 'status' }, good) : null,
+    bad ? h('div', { className: 'ox-note is-err', role: 'alert' }, bad) : null
+  )
+}
+
+/* ── Accounts & links: paste anything, Optic sorts it ─────────────────── */
+function AccountsEditor({ idPrefix, rows, onAdd, onRemove, hasEmail, checkBreaches, setCheckBreaches, listHeight = 96, footer }) {
+  const [text, setText] = useState('')
+  const [pending, setPending] = useState([]) // bare usernames waiting for a site
+  const [msg, setMsg] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(entries, notes = [], problems = []) {
+    setBusy(true)
+    try {
+      const res = await onAdd(entries)
+      const n = res.added.length
+      const good = [n === 0 ? '' : n <= 2 ? `Added ${res.added.join(' and ')}.` : `Added ${n}.`, ...notes].filter(Boolean).join(' ')
+      const bad = [...problems, ...res.failed].join(' ')
+      setMsg(good || bad ? { good, bad } : null)
+      return res
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addTyped() {
+    const parsed = parseEntries(text)
+    const usable = parsed.accounts.length + parsed.websites.length + parsed.emails.length + parsed.names.length
+    if (!usable) {
+      setMsg({ bad: parsed.bad.length ? `Couldn’t read “${parsed.bad[0]}”. Paste a profile link, a website or an email.` : 'Paste a profile link, a website or an email first.' })
+      return
+    }
+    setText('')
+    const fresh = parsed.names.filter(n => !pending.some(p => p.name.toLowerCase() === n.toLowerCase()))
+    if (fresh.length) setPending(prev => [...prev, ...fresh.map(name => ({ name, site: '' }))])
+    const notes = parsed.names.length ? [parsed.names.length === 1 ? `Pick a site for “${parsed.names[0]}”.` : 'Pick a site for each name.'] : []
+    const problems = parsed.bad.length ? [`Skipped ${parsed.bad.map(b => `“${b}”`).join(', ')} — not a link, site or email.`] : []
+    await submit({ accounts: parsed.accounts, websites: parsed.websites, emails: parsed.emails }, notes, problems)
+  }
+
+  async function addPending(p) {
+    if (!p.site) return
+    const res = await submit({ accounts: [{ platform: p.site, handle: p.name }], websites: [], emails: [] })
+    if (res.added.length) setPending(prev => prev.filter(x => x.name !== p.name))
+  }
+
+  return h(
+    'div',
+    { className: 'ox-stack' },
+    h(
+      'div',
+      { className: 'ox-row', style: { flexWrap: 'nowrap' } },
+      h('input', {
+        id: `${idPrefix}-links`,
+        className: 'ox-input',
+        'aria-label': 'Profile links, websites or emails',
+        value: text,
+        onChange: e => setText(e.target.value),
+        onKeyDown: e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!busy) addTyped()
+          }
+        },
+        placeholder: 'Paste any number of links, sites or emails'
+      }),
+      h(Btn, { onClick: addTyped, disabled: busy || !text.trim() }, 'Add')
+    ),
+    pending.length
+      ? h(
+          'div',
+          { className: 'ox-pending' },
+          pending.map(p =>
+            h(
+              'div',
+              { key: p.name, className: 'ox-row' },
+              h('span', { className: 'ox-grow' }, `“${p.name}” is on`),
+              h(Select, {
+                label: `Site for ${p.name}`,
+                value: p.site,
+                options: SITE_CHOICES,
+                onChange: v => setPending(prev => prev.map(x => (x.name === p.name ? { ...x, site: v } : x)))
+              }),
+              h(Btn, { small: true, disabled: busy || !p.site, onClick: () => addPending(p) }, 'Add'),
+              h(Btn, { small: true, onClick: () => setPending(prev => prev.filter(x => x.name !== p.name)) }, 'Skip')
+            )
+          )
+        )
+      : null,
+    h(Note, { msg }),
+    h(ListView, {
+      label: 'Your accounts and links',
+      maxHeight: listHeight,
+      empty: 'Nothing added yet.',
+      columns: [
+        { key: 'site', label: 'Site', width: 92 },
+        { key: 'value', label: 'Account or address', title: r => r.value },
+        { key: 'from', label: 'From', width: 90 },
+        {
+          key: 'act',
+          label: '',
+          width: 66,
+          render: r =>
+            r.removable
+              ? h(
+                  Btn,
+                  {
+                    small: true,
+                    label: `Remove ${r.value}`,
+                    onClick: async () => {
+                      const err = await onRemove(r)
+                      setMsg(err ? { bad: err } : { good: `Removed ${r.value}.` })
+                    }
+                  },
+                  'Remove'
+                )
+              : null
+        }
+      ],
+      rows
+    }),
+    h(Check, {
+      checked: Boolean(checkBreaches && hasEmail),
+      disabled: !hasEmail,
+      onChange: setCheckBreaches,
+      label: 'Also check breach lists'
+    }),
+    footer || null
+  )
+}
+
+/* ── Folders: Browse… (the system picker), drag from Finder, or type ──── */
+function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, defaultPath, listHeight = 104, footer }) {
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState(null)
+  const [over, setOver] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const browseOk = canPickFolders()
+
+  async function add(paths, typed) {
+    const list = paths.map(p => String(p || '').trim()).filter(Boolean)
+    if (!list.length) return
+    const known = new Set((roots || []).map(r => r.path))
+    const already = list.filter(p => known.has(p))
+    const todo = list.filter(p => !known.has(p))
+    setBusy(true)
+    try {
+      const res = todo.length ? await onAddPaths(todo) : { added: [], failed: [] }
+      const lines = []
+      if (res.added.length) lines.push(res.added.length === 1 ? `Added ${baseName(res.added[0])}.` : `Added ${res.added.length} folders.`)
+      if (already.length) lines.push(`Already reading ${already.map(baseName).join(', ')}.`)
+      lines.push(...res.failed)
+      setMsg({ ok: !res.failed.length, text: lines.join(' ') })
+      if (typed && (res.added.length || already.length)) setText('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function browse() {
+    try {
+      const picked = await pickFolders(defaultPath)
+      if (picked.length) await add(picked, false)
+    } catch (e) {
+      setMsg({ ok: false, text: `Couldn’t open the folder picker: ${errText(e)}` })
+    }
+  }
+
+  return h(
+    'div',
+    { className: 'ox-stack' },
+    h(
+      'div',
+      {
+        className: `ox-drop${over ? ' is-over' : ''}`,
+        onDragOver: e => {
+          if (!draggingFiles(e)) return
+          e.preventDefault()
+          e.stopPropagation()
+          e.dataTransfer.dropEffect = 'copy'
+          if (!over) setOver(true)
+        },
+        onDragLeave: e => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setOver(false)
+        },
+        onDrop: e => {
+          if (!draggingFiles(e)) return
+          e.preventDefault()
+          e.stopPropagation()
+          setOver(false)
+          const paths = droppedPaths(e.dataTransfer)
+          if (paths.length) add(paths, false)
+          else setMsg({ ok: false, text: 'Couldn’t read where that folder is. Use Browse… or type its path.' })
+        }
+      },
+      h(ListView, {
+        label: 'Folders read offline',
+        maxHeight: listHeight,
+        empty: 'No folders yet.',
+        columns: [
+          { key: 'label', label: 'Folder', width: 140 },
+          { key: 'path', label: 'Path', title: r => r.path, render: r => h('span', { className: 'ox-mono' }, r.path) },
+          {
+            key: 'act',
+            label: '',
+            width: 66,
+            render: r =>
+              extraSet.has(r.path)
+                ? h(
+                    Btn,
+                    {
+                      small: true,
+                      label: `Remove ${r.label}`,
+                      onClick: async () => {
+                        const err = await onRemove(r.path)
+                        setMsg(err ? { ok: false, text: err } : { ok: true, text: `Removed ${baseName(r.path)}.` })
+                      }
+                    },
+                    'Remove'
+                  )
+                : null
+          }
+        ],
+        rows: (roots || []).map(r => ({ key: r.path, label: r.label, path: r.path }))
+      }),
+      over ? h('div', { className: 'ox-drop-hint' }, 'Drop folders to add them') : null
+    ),
+    h(
+      'div',
+      { className: 'ox-row', style: { flexWrap: 'nowrap' } },
+      browseOk ? h(Btn, { onClick: browse, disabled: busy, title: 'Or drag folders here from Finder' }, 'Browse…') : null,
+      h('input', {
+        id: `${idPrefix}-folder-path`,
+        className: 'ox-input',
+        'aria-label': 'Folder path',
+        value: text,
+        onChange: e => setText(e.target.value),
+        onKeyDown: e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!busy) add([normalizeTypedPath(text)], true)
+          }
+        },
+        placeholder: browseOk ? 'or type a path, e.g. ~/Documents/Career' : 'Type a folder path, e.g. ~/Documents/Career'
+      }),
+      h(Btn, { onClick: () => add([normalizeTypedPath(text)], true), disabled: busy || !text.trim() }, 'Add')
+    ),
+    h(Note, { msg }),
+    footer || null
+  )
+}
+
+/* ── Connection map (4 lanes) ─────────────────────────────────────────── */
 const TOPOLOGY_LANES = [
-  { id: 'identity', title: 'Your Accounts', x: 16, w: 208, accent: '#1F5F8B', fill: '#F0F6FA', ink: '#143D59' },
-  { id: 'surface', title: 'Projects & Profiles', x: 248, w: 208, accent: '#3D5A80', fill: '#F2F4F8', ink: '#253852' },
-  { id: 'signal', title: 'What Shines Through', x: 480, w: 208, accent: '#235B46', fill: '#EBF4F0', ink: '#1B4736' },
-  { id: 'exposure', title: 'Worth Fixing', x: 712, w: 208, accent: '#9A2721', fill: '#FDF0EF', ink: '#7A1E19' }
+  { id: 'identity', title: 'Your Accounts', x: 6, w: 204, accent: '#008080' },
+  { id: 'surface', title: 'Projects & Profiles', x: 234, w: 204, accent: '#808000' },
+  { id: 'signal', title: 'What Shines Through', x: 462, w: 204, accent: '#008000' },
+  { id: 'exposure', title: 'Worth Fixing', x: 690, w: 204, accent: '#b7410e' }
 ]
 
 const REL_LABELS = {
@@ -432,17 +1216,12 @@ function FootprintMap({ sketch, onDispatchPrompt }) {
     }
   }
 
-  const maxRows = Math.max(
-    1,
-    byLane.identity.length,
-    byLane.surface.length,
-    byLane.signal.length,
-    byLane.exposure.length
-  )
-  const rowH = 42
-  const topPad = 48
-  const svgW = 936
-  const svgH = Math.max(220, topPad + maxRows * rowH + 20)
+  const maxRows = Math.max(1, byLane.identity.length, byLane.surface.length, byLane.signal.length, byLane.exposure.length)
+  const rowH = 24
+  const topPad = 28
+  const boxH = 18
+  const svgW = 900
+  const svgH = Math.max(140, topPad + maxRows * rowH + 6)
 
   const laneMetaById = Object.fromEntries(TOPOLOGY_LANES.map((l, idx) => [l.id, { ...l, colIndex: idx }]))
   const placed = []
@@ -455,10 +1234,8 @@ function FootprintMap({ sketch, onDispatchPrompt }) {
         boxX: lane.x,
         boxY: topPad + rowIdx * rowH,
         boxW: lane.w,
-        boxH: 32,
-        accent: lane.accent,
-        fill: lane.fill,
-        ink: lane.ink
+        boxH,
+        accent: lane.accent
       })
     })
   }
@@ -482,255 +1259,200 @@ function FootprintMap({ sketch, onDispatchPrompt }) {
           const otherId = e.src === selectedNode.id ? e.dst : e.src
           const other = byId[otherId]
           if (!other) return null
-          return {
-            dir: e.src === selectedNode.id ? 'out' : 'in',
-            verb: REL_LABELS[e.rel] || e.rel,
-            other
-          }
+          return { dir: e.src === selectedNode.id ? 'out' : 'in', verb: REL_LABELS[e.rel] || e.rel, other }
         })
         .filter(Boolean)
     : []
 
-  return jsxs('div', {
-    className: 'op-card',
-    style: { display: 'grid', gap: 14 },
-    children: [
-      jsxs('div', {
-        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
-        children: [
-          jsxs('div', {
-            children: [
-              jsx('div', { style: { fontWeight: 700, fontSize: 16 }, children: 'How your footprint connects' }),
-              jsx('div', {
-                style: { fontSize: 13, color: 'var(--op-ink-muted)' },
-                children: 'Hover or click any item to trace how your public accounts link to your work and any exposures.'
-              })
-            ]
-          }),
-          jsx('div', {
-            className: 'op-pill-bar',
-            children: [
-              ['all', 'Everything'],
-              ['proof', 'Work & Strengths'],
-              ['risk', 'Exposures Only']
-            ].map(([mId, mLabel]) =>
-              jsx(
-                'button',
-                {
-                  type: 'button',
-                  className: 'op-pill-tab',
-                  'aria-selected': filterMode === mId,
-                  onClick: () => {
-                    setFilterMode(mId)
-                    setSelectedId(null)
-                  },
-                  children: mLabel
-                },
-                mId
-              )
-            )
-          })
-        ]
+  const edgeEls = edges.map((edge, i) => {
+    const a = byId[edge.src]
+    const b = byId[edge.dst]
+    if (!a || !b) return null
+    const isHot = focusId && (edge.src === focusId || edge.dst === focusId)
+    const isDim = focusId && !isHot
+    const y1 = a.boxY + a.boxH / 2
+    const y2 = b.boxY + b.boxH / 2
+    let dPath = ''
+    if (a.colIndex === b.colIndex) {
+      const xEdge = a.colIndex <= 1 ? a.boxX : a.boxX + a.boxW
+      const arcOffset = a.colIndex <= 1 ? -14 : 14
+      dPath = `M ${xEdge} ${y1} C ${xEdge + arcOffset} ${y1}, ${xEdge + arcOffset} ${y2}, ${xEdge} ${y2}`
+    } else {
+      const left = a.colIndex < b.colIndex ? a : b
+      const right = a.colIndex < b.colIndex ? b : a
+      const x1 = left.boxX + left.boxW
+      const ly1 = left.boxY + left.boxH / 2
+      const x2 = right.boxX
+      const ry2 = right.boxY + right.boxH / 2
+      const midX = (x1 + x2) / 2
+      dPath = `M ${x1} ${ly1} C ${midX} ${ly1}, ${midX} ${ry2}, ${x2} ${ry2}`
+    }
+    const riskEdge = a.lane === 'exposure' || b.lane === 'exposure' || edge.rel === 'contradicts'
+    const stroke = isHot ? (riskEdge ? '#b7410e' : '#000') : riskEdge ? '#d9a48a' : '#a0a0a0'
+    return h('path', {
+      key: `edge-${i}`,
+      d: dPath,
+      fill: 'none',
+      stroke,
+      strokeWidth: isHot ? 1.6 : 1,
+      strokeOpacity: isDim ? 0.18 : 1
+    })
+  })
+
+  const nodeEls = placed.map(node => {
+    const isSelected = selectedId === node.id
+    const isConnected = !focusId || connectedIds.has(node.id)
+    const shortText = node.cleanLabel.length > 31 ? `${node.cleanLabel.slice(0, 30)}…` : node.cleanLabel
+    const toggle = () => setSelectedId(prev => (prev === node.id ? null : node.id))
+    return h(
+      'g',
+      {
+        key: node.id,
+        className: 'ox-node',
+        tabIndex: 0,
+        role: 'button',
+        'aria-pressed': isSelected,
+        'aria-label': node.cleanLabel,
+        style: { opacity: isConnected ? 1 : 0.28 },
+        onMouseEnter: () => setHoveredId(node.id),
+        onMouseLeave: () => setHoveredId(prev => (prev === node.id ? null : prev)),
+        onFocus: () => setHoveredId(node.id),
+        onBlur: () => setHoveredId(prev => (prev === node.id ? null : prev)),
+        onClick: toggle,
+        onKeyDown: e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            toggle()
+          }
+        }
+      },
+      h('title', null, node.cleanLabel),
+      h('rect', {
+        x: node.boxX + 0.5,
+        y: node.boxY + 0.5,
+        width: node.boxW - 1,
+        height: node.boxH - 1,
+        fill: isSelected ? '#8b3a12' : '#fff',
+        stroke: isSelected ? '#000' : node.accent,
+        strokeWidth: 1,
+        shapeRendering: 'crispEdges'
       }),
-
-      jsx('div', {
-        style: {
-          background: '#FAF9F6',
-          border: '1px solid var(--op-border)',
-          borderRadius: 12,
-          padding: 10,
-          overflowX: 'auto'
-        },
-        children: jsx('svg', {
-          viewBox: `0 0 ${svgW} ${svgH}`,
-          width: '100%',
-          style: { minWidth: 680, display: 'block' },
-          role: 'img',
-          'aria-label': 'How your accounts and work connect',
-          children: [
-            ...TOPOLOGY_LANES.map(lane =>
-              jsxs(
-                'g',
-                {
-                  children: [
-                    jsx('text', {
-                      x: lane.x + 4,
-                      y: 24,
-                      fill: lane.ink,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      children: `${lane.title} (${(byLane[lane.id] || []).length})`
-                    }),
-                    jsx('line', {
-                      x1: lane.x,
-                      y1: 33,
-                      x2: lane.x + lane.w,
-                      y2: 33,
-                      stroke: lane.accent,
-                      strokeOpacity: 0.25,
-                      strokeWidth: 1
-                    })
-                  ]
-                },
-                `lane-${lane.id}`
-              )
-            ),
-
-            ...edges.map((edge, i) => {
-              const a = byId[edge.src]
-              const b = byId[edge.dst]
-              if (!a || !b) return null
-              const isHot = focusId && (edge.src === focusId || edge.dst === focusId)
-              const isDim = focusId && !isHot
-              const y1 = a.boxY + a.boxH / 2
-              const y2 = b.boxY + b.boxH / 2
-              let dPath = ''
-              if (a.colIndex === b.colIndex) {
-                const xEdge = a.colIndex <= 1 ? a.boxX : a.boxX + a.boxW
-                const arcOffset = a.colIndex <= 1 ? -20 : 20
-                dPath = `M ${xEdge} ${y1} C ${xEdge + arcOffset} ${y1}, ${xEdge + arcOffset} ${y2}, ${xEdge} ${y2}`
-              } else {
-                const left = a.colIndex < b.colIndex ? a : b
-                const right = a.colIndex < b.colIndex ? b : a
-                const x1 = left.boxX + left.boxW
-                const ly1 = left.boxY + left.boxH / 2
-                const x2 = right.boxX
-                const ry2 = right.boxY + right.boxH / 2
-                const midX = (x1 + x2) / 2
-                dPath = `M ${x1} ${ly1} C ${midX} ${ly1}, ${midX} ${ry2}, ${x2} ${ry2}`
-              }
-              const riskEdge = a.lane === 'exposure' || b.lane === 'exposure' || edge.rel === 'contradicts'
-              const strokeColor = isHot
-                ? riskEdge
-                  ? '#9A2721'
-                  : '#141416'
-                : riskEdge
-                  ? 'rgba(154, 39, 33, 0.30)'
-                  : 'rgba(22, 22, 24, 0.16)'
-              return jsx(
-                'path',
-                {
-                  d: dPath,
-                  fill: 'none',
-                  stroke: strokeColor,
-                  strokeWidth: isHot ? 2 : 1.2,
-                  strokeOpacity: isDim ? 0.12 : 1
-                },
-                `edge-${i}`
-              )
-            }),
-
-            ...placed.map(node => {
-              const isSelected = selectedId === node.id
-              const isConnected = !focusId || connectedIds.has(node.id)
-              const shortText =
-                node.cleanLabel.length > 26 ? `${node.cleanLabel.slice(0, 25)}\u2026` : node.cleanLabel
-              return jsxs(
-                'g',
-                {
-                  style: { cursor: 'pointer', opacity: isConnected ? 1 : 0.25 },
-                  onMouseEnter: () => setHoveredId(node.id),
-                  onMouseLeave: () => setHoveredId(prev => (prev === node.id ? null : prev)),
-                  onClick: () => setSelectedId(prev => (prev === node.id ? null : node.id)),
-                  children: [
-                    jsx('title', { children: node.cleanLabel }),
-                    jsx('rect', {
-                      x: node.boxX,
-                      y: node.boxY,
-                      width: node.boxW,
-                      height: node.boxH,
-                      rx: 8,
-                      ry: 8,
-                      fill: node.fill,
-                      stroke: isSelected ? '#141416' : node.accent,
-                      strokeOpacity: isSelected ? 1 : 0.45,
-                      strokeWidth: isSelected ? 2 : 1
-                    }),
-                    jsx('circle', {
-                      cx: node.boxX + 12,
-                      cy: node.boxY + node.boxH / 2,
-                      r: 3.5,
-                      fill: node.accent
-                    }),
-                    jsx('text', {
-                      x: node.boxX + 22,
-                      y: node.boxY + 20,
-                      fill: node.ink,
-                      fontSize: 11.5,
-                      fontWeight: isSelected ? 700 : 500,
-                      children: shortText
-                    })
-                  ]
-                },
-                node.id
-              )
-            })
-          ]
-        })
+      h('rect', {
+        x: node.boxX + 5,
+        y: node.boxY + 6,
+        width: 6,
+        height: 6,
+        fill: isSelected ? '#fff' : node.accent,
+        shapeRendering: 'crispEdges'
       }),
+      h(
+        'text',
+        { x: node.boxX + 16, y: node.boxY + 13, fill: isSelected ? '#fff' : '#000', fontSize: 11, fontWeight: isSelected ? 'bold' : 'normal' },
+        shortText
+      )
+    )
+  })
 
-      selectedNode &&
-        jsxs('div', {
-          className: 'op-card-subtle',
-          style: { display: 'grid', gap: 10 },
-          children: [
-            jsxs('div', {
-              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-              children: [
-                jsxs('div', {
-                  style: { display: 'flex', alignItems: 'center', gap: 8 },
-                  children: [
-                    jsx('strong', { style: { fontSize: 14 }, children: selectedNode.cleanLabel }),
-                    jsx('button', {
-                      type: 'button',
-                      className: 'op-btn op-btn-sm',
-                      onClick: () => setSelectedId(null),
-                      children: 'Close'
-                    })
-                  ]
-                }),
-                onDispatchPrompt &&
-                  jsx('button', {
-                    type: 'button',
-                    className: 'op-btn op-btn-primary op-btn-sm',
+  const laneEls = TOPOLOGY_LANES.map(lane =>
+    h(
+      'g',
+      { key: `lane-${lane.id}` },
+      h('text', { x: lane.x + 1, y: 13, fill: '#000', fontSize: 11, fontWeight: 'bold' }, `${lane.title} (${(byLane[lane.id] || []).length})`),
+      h('line', { x1: lane.x, y1: 19.5, x2: lane.x + lane.w, y2: 19.5, stroke: lane.accent, strokeWidth: 1, shapeRendering: 'crispEdges' })
+    )
+  )
+
+  return h(
+    'div',
+    { className: 'ox-map' },
+    h(
+      'div',
+      { className: 'ox-row' },
+      h('span', { className: 'ox-dim' }, 'Show:'),
+      [
+        ['all', 'Everything'],
+        ['proof', 'Work & Strengths'],
+        ['risk', 'Exposures Only']
+      ].map(([mId, mLabel]) =>
+        h(
+          Btn,
+          {
+            key: mId,
+            small: true,
+            pressed: filterMode === mId,
+            onClick: () => {
+              setFilterMode(mId)
+              setSelectedId(null)
+            }
+          },
+          mLabel
+        )
+      ),
+      h(
+        'span',
+        { className: 'ox-map-legend ox-dim' },
+        TOPOLOGY_LANES.map(l => h('span', { key: l.id }, h('i', { style: { background: l.accent } }), l.title))
+      )
+    ),
+    h(
+      'div',
+      { className: 'ox-map-canvas' },
+      h(
+        'svg',
+        { viewBox: `0 0 ${svgW} ${svgH}`, width: '100%', role: 'img', 'aria-label': 'How your accounts and work connect' },
+        ...laneEls,
+        ...edgeEls,
+        ...nodeEls
+      )
+    ),
+    h('p', { className: 'ox-dim' }, 'Click an item to trace its links.'),
+    selectedNode
+      ? h(
+          Group,
+          {
+            label: `Selected: ${selectedNode.cleanLabel}`,
+            right: h(Btn, { small: true, onClick: () => setSelectedId(null) }, 'Close')
+          },
+          selectedConnections.length > 0
+            ? h(
+                'div',
+                { className: 'ox-row' },
+                selectedConnections.map((c, idx) =>
+                  h(
+                    Btn,
+                    { key: `${c.other.id}-${idx}`, small: true, onClick: () => setSelectedId(c.other.id) },
+                    c.dir === 'out' ? `${c.verb} → ${c.other.cleanLabel}` : `${c.other.cleanLabel} → ${c.verb}`
+                  )
+                )
+              )
+            : h('p', { className: 'ox-dim' }, 'No connections shown for this item.'),
+          onDispatchPrompt
+            ? h(
+                'div',
+                { className: 'ox-row' },
+                h(
+                  Btn,
+                  {
+                    primary: true,
+                    small: true,
                     onClick: () =>
                       onDispatchPrompt(
                         `Optic · ${selectedNode.cleanLabel.slice(0, 42)}`,
                         `Look at "${selectedNode.cleanLabel}" in my Optic footprint and its connections (${selectedConnections
                           .map(c => `${c.verb} ${c.other.cleanLabel}`)
                           .join('; ')}). Explain how this comes across and help me fix or strengthen it.`
-                      ),
-                    children:
-                      selectedNode.lane === 'exposure' ? 'Fix with Hermes' : 'Ask Hermes about this'
-                  })
-              ]
-            }),
-            selectedConnections.length > 0 &&
-              jsx('div', {
-                style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
-                children: selectedConnections.map((c, idx) =>
-                  jsx(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'op-btn op-btn-sm',
-                      onClick: () => setSelectedId(c.other.id),
-                      children:
-                        c.dir === 'out'
-                          ? `${c.verb} \u2192 ${c.other.cleanLabel}`
-                          : `${c.other.cleanLabel} \u2192 ${c.verb}`
-                    },
-                    `${c.other.id}-${idx}`
-                  )
+                      )
+                  },
+                  selectedNode.lane === 'exposure' ? 'Fix with Hermes' : 'Ask Hermes about this'
                 )
-              })
-          ]
-        })
-    ]
-  })
+              )
+            : null
+        )
+      : null
+  )
 }
 
-function PrivacyOptOutPanel({ remediation, lens, onDispatchPrompt, onCopy }) {
+function RemediationPanel({ remediation, lens, onDispatchPrompt, onCopy }) {
   const rem = remediation || {}
   const isPrivacyLens = lens === 'shadow' || lens === 'privacy'
   const closings = isPrivacyLens ? rem.accountDeletion || [] : []
@@ -738,128 +1460,318 @@ function PrivacyOptOutPanel({ remediation, lens, onDispatchPrompt, onCopy }) {
   const hasSecretIssue = Boolean(rem.history)
   if (!hasSecretIssue && !closings.length && !brokers.length) return null
 
-  return jsxs('div', {
-    className: 'op-card',
-    style: { display: 'grid', gap: 14 },
-    children: [
-      hasSecretIssue &&
-        jsxs('div', {
-          style: {
-            padding: 14,
-            borderRadius: 12,
-            background: 'var(--op-rose-bg)',
-            border: '1px solid var(--op-rose-border)',
-            display: 'grid',
-            gap: 8
-          },
-          children: [
-            jsx('div', {
-              style: { fontWeight: 700, color: 'var(--op-rose-ink)' },
-              children: 'An API key or secret appeared in your local files'
-            }),
-            jsx('div', {
-              style: { fontSize: 13, color: 'var(--op-ink)' },
-              children:
-                'Rotate the key first so nobody can use it. If it was committed to git, deleting the file alone still leaves it in older commits — Hermes can locate it and walk you through cleaning it safely.'
-            }),
-            jsxs('div', {
-              style: { display: 'flex', flexWrap: 'wrap', gap: 8 },
-              children: [
-                onDispatchPrompt &&
-                  jsx('button', {
-                    type: 'button',
-                    className: 'op-btn op-btn-primary op-btn-sm',
-                    onClick: () =>
-                      onDispatchPrompt(
-                        'Optic · Clean Up Leaked Key',
-                        'Optic noticed a leaked key in my local files or git history. Check my latest Optic report via optic_report(), find where it lives without printing the raw key, move config secrets into .env + .gitignore, and walk me through rotating and scrubbing it safely.'
-                      ),
-                    children: 'Fix with Hermes'
-                  }),
-                onCopy &&
-                  jsx('button', {
-                    type: 'button',
-                    className: 'op-btn op-btn-sm',
-                    onClick: () =>
-                      onCopy('git filter-repo --invert-paths --path <FILE_PATH>', 'git-filter-repo command'),
-                    children: 'Copy git cleanup command'
-                  })
-              ]
-            })
-          ]
-        }),
-
-      brokers.length > 0 &&
-        jsxs('div', {
-          style: { display: 'grid', gap: 8 },
-          children: [
-            jsxs('div', {
-              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-              children: [
-                jsx('strong', { style: { fontSize: 14 }, children: 'Remove yourself from major people-search sites' }),
-                onDispatchPrompt &&
-                  jsx('button', {
-                    type: 'button',
-                    className: 'op-btn op-btn-sm',
+  return h(
+    Group,
+    { label: 'Clean-up actions' },
+    hasSecretIssue
+      ? h(
+          'div',
+          { className: 'ox-alert' },
+          h(MsgIcon, { kind: 'warn', size: 20 }),
+          h(
+            'div',
+            { className: 'ox-stack' },
+            h('b', null, 'A key or secret is in your files.'),
+            h(
+              'p',
+              null,
+              'Rotate it first. Deleting the file doesn’t remove it from git history.'
+            ),
+            h(
+              'div',
+              { className: 'ox-row' },
+              onDispatchPrompt
+                ? h(
+                    Btn,
+                    {
+                      small: true,
+                      primary: true,
+                      onClick: () =>
+                        onDispatchPrompt(
+                          'Optic · Clean Up Leaked Key',
+                          'Optic noticed a leaked key in my local files or git history. Check my latest Optic report via optic_report(), find where it lives without printing the raw key, move config secrets into .env + .gitignore, and walk me through rotating and scrubbing it safely.'
+                        )
+                    },
+                    'Fix with Hermes'
+                  )
+                : null,
+              onCopy
+                ? h(
+                    Btn,
+                    { small: true, onClick: () => onCopy('git filter-repo --invert-paths --path <FILE_PATH>', 'git-filter-repo command') },
+                    'Copy git cleanup command'
+                  )
+                : null
+            )
+          )
+        )
+      : null,
+    brokers.length > 0
+      ? h(
+          'div',
+          { className: hasSecretIssue ? 'ox-sub' : 'ox-stack' },
+          h(
+            'div',
+            { className: 'ox-row ox-between' },
+            h('b', null, 'Remove yourself from people-search sites'),
+            onDispatchPrompt
+              ? h(
+                  Btn,
+                  {
+                    small: true,
                     onClick: () =>
                       onDispatchPrompt(
                         'Optic · Data Broker Opt-Outs',
                         `Walk me through opting out of these people-search sites step by step: ${brokers
                           .map(b => `${b.name} (${b.url})`)
                           .join(', ')}.`
-                      ),
-                    children: 'Walk me through with Hermes'
-                  })
-              ]
-            }),
-            jsx('div', {
-              style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
-              children: brokers.map((item, i) =>
-                jsx(
-                  'a',
-                  {
-                    href: item.url,
-                    target: '_blank',
-                    rel: 'noopener noreferrer',
-                    className: 'op-btn op-btn-sm',
-                    children: `${item.name} opt-out \u2197`
+                      )
                   },
-                  `b${i}`
+                  'Walk me through with Hermes'
                 )
-              )
-            })
-          ]
-        }),
-
-      closings.length > 0 &&
-        jsxs('div', {
-          style: { display: 'grid', gap: 8 },
-          children: [
-            jsx('strong', {
-              style: { fontSize: 14 },
-              children: 'Deactivate old accounts you no longer want public'
-            }),
-            jsx('div', {
-              style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
-              children: closings.map((item, i) =>
-                jsx(
-                  'a',
-                  {
-                    href: item.url,
-                    target: '_blank',
-                    rel: 'noopener noreferrer',
-                    className: 'op-btn op-btn-sm',
-                    children: `Deactivate ${item.name} \u2197`
-                  },
-                  `c${i}`
-                )
-              )
-            })
-          ]
-        })
-    ]
-  })
+              : null
+          ),
+          h(
+            'div',
+            { className: 'ox-links' },
+            brokers.map((item, i) =>
+              h('a', { key: `b${i}`, href: item.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, `${item.name} opt-out ↗`)
+            )
+          )
+        )
+      : null,
+    closings.length > 0
+      ? h(
+          'div',
+          { className: 'ox-sub' },
+          h('b', null, 'Deactivate old accounts you no longer want public'),
+          h(
+            'div',
+            { className: 'ox-links' },
+            closings.map((item, i) =>
+              h('a', { key: `c${i}`, href: item.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, `Deactivate ${item.name} ↗`)
+            )
+          )
+        )
+      : null
+  )
 }
+
+/* ── Hermes dispatch ──────────────────────────────────────────────────── */
+/* ── Accounts, links and folders: the user never has to format anything ── */
+const SITE_LABELS = {
+  github: 'GitHub',
+  gitlab: 'GitLab',
+  codeberg: 'Codeberg',
+  x: 'X (Twitter)',
+  linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
+  mastodon: 'Mastodon',
+  reddit: 'Reddit',
+  hackernews: 'Hacker News',
+  instagram: 'Instagram',
+  threads: 'Threads',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+  medium: 'Medium',
+  substack: 'Substack',
+  devto: 'DEV',
+  keybase: 'Keybase',
+  pypi: 'PyPI',
+  npm: 'npm',
+  huggingface: 'Hugging Face'
+}
+// A bare username can't be Mastodon (that needs name@server), so it isn't offered there.
+const SITE_CHOICES = [['', 'Pick a site…'], ...Object.entries(SITE_LABELS).filter(([id]) => id !== 'mastodon')]
+const SITE_ALIASES = {
+  ...Object.fromEntries(Object.keys(SITE_LABELS).map(id => [id, id])),
+  gh: 'github',
+  twitter: 'x',
+  hn: 'hackernews',
+  ycombinator: 'hackernews',
+  bsky: 'bluesky',
+  li: 'linkedin',
+  ig: 'instagram',
+  'dev.to': 'devto'
+}
+const COMMON_TLDS = new Set(
+  'com net org io dev app me co ai xyz info blog site tech page sh so gg tv fm us uk ca de fr in au nl eu ch se no es it jp br mx ie nz za be at dk fi pl pt cz kr sg hk tw il ar cl id ph vn ng ke edu gov biz online store cloud design studio art codes systems works email link live life world one pro name social digital media news ly to is la cc ws im'.split(
+    ' '
+  )
+)
+const NOT_A_USER = new Set(
+  'home explore search settings login signup about privacy terms help intent share i topics features orgs sponsors marketplace pricing enterprise hashtag notifications messages models datasets spaces docs blog watch channel c user users r p reel in company'.split(
+    ' '
+  )
+)
+const HANDLE_RX = /^[A-Za-z0-9_.-]{1,80}$/
+const HOST_RX = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$/
+const atName = seg => (String(seg || '').startsWith('@') ? String(seg).slice(1) : '')
+const URL_RULES = {
+  'github.com': ['github', s => s[0]],
+  'gitlab.com': ['gitlab', s => s[0]],
+  'codeberg.org': ['codeberg', s => s[0]],
+  'x.com': ['x', s => s[0]],
+  'twitter.com': ['x', s => s[0]],
+  'linkedin.com': ['linkedin', s => (s[0] === 'in' ? s[1] : '')],
+  'reddit.com': ['reddit', s => (s[0] === 'user' || s[0] === 'u' ? s[1] : '')],
+  'instagram.com': ['instagram', s => s[0]],
+  'threads.net': ['threads', s => atName(s[0])],
+  'threads.com': ['threads', s => atName(s[0])],
+  'tiktok.com': ['tiktok', s => atName(s[0])],
+  'youtube.com': ['youtube', s => atName(s[0])],
+  'medium.com': ['medium', s => atName(s[0])],
+  'bsky.app': ['bluesky', s => (s[0] === 'profile' ? s[1] : '')],
+  'dev.to': ['devto', s => s[0]],
+  'keybase.io': ['keybase', s => s[0]],
+  'pypi.org': ['pypi', s => (s[0] === 'user' ? s[1] : '')],
+  'npmjs.com': ['npm', s => (String(s[0] || '').startsWith('~') ? s[0].slice(1) : '')],
+  'huggingface.co': ['huggingface', s => s[0]]
+}
+
+function linkFromUrl(raw) {
+  let u
+  try {
+    u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
+  } catch {
+    return null
+  }
+  const host = u.hostname.toLowerCase().replace(/^(www|m|mobile|old)\./, '')
+  if (!HOST_RX.test(host)) return null
+  const segs = u.pathname.split('/').filter(Boolean)
+  const account = (platform, name) => {
+    const handle = String(name || '').replace(/^@/, '')
+    return handle && HANDLE_RX.test(handle) && !NOT_A_USER.has(handle.toLowerCase()) ? { kind: 'account', platform, handle } : null
+  }
+  let found = null
+  if (URL_RULES[host]) found = account(URL_RULES[host][0], URL_RULES[host][1](segs))
+  else if (host === 'news.ycombinator.com') found = account('hackernews', u.searchParams.get('id'))
+  else if (/\.substack\.com$/.test(host)) found = account('substack', host.split('.')[0])
+  else if (/\.medium\.com$/.test(host)) found = account('medium', host.split('.')[0])
+  else if (segs.length === 1 && HANDLE_RX.test(atName(segs[0]))) found = { kind: 'account', platform: 'mastodon', handle: `${atName(segs[0])}@${host}`.toLowerCase() }
+  if (found) return found
+  if (URL_RULES[host] || host === 'news.ycombinator.com') {
+    const ownPage = host === 'youtube.com' && ['channel', 'c', 'user'].includes(segs[0]) && segs[1]
+    if (!ownPage) return null
+  }
+  return { kind: 'website', url: `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}` }
+}
+
+function looksLikeDomain(tok) {
+  const m = tok.match(/^(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,24})(?:[/?#]\S*)?$/)
+  return Boolean(m && (COMMON_TLDS.has(m[1].toLowerCase()) || /[/?#]/.test(tok)))
+}
+
+function classifyEntry(raw) {
+  const tok = raw.replace(/^mailto:/i, '')
+  if (/^@[A-Za-z0-9_.-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(tok)) return { kind: 'account', platform: 'mastodon', handle: tok.slice(1).toLowerCase() }
+  if (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(tok)) return { kind: 'email', email: tok.toLowerCase() }
+  const labelled = tok.match(/^([A-Za-z][A-Za-z.]{0,15}):(?!\/\/)@?(.+)$/)
+  if (labelled && SITE_ALIASES[labelled[1].toLowerCase()]) {
+    const platform = SITE_ALIASES[labelled[1].toLowerCase()]
+    const handle = labelled[2]
+    if (/^https?:\/\//i.test(handle) || /^www\./i.test(handle)) return linkFromUrl(handle) || { kind: 'bad' }
+    if (platform === 'mastodon') {
+      return /^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(handle) ? { kind: 'account', platform, handle: handle.toLowerCase() } : { kind: 'bad' }
+    }
+    return HANDLE_RX.test(handle) ? { kind: 'account', platform, handle } : { kind: 'bad' }
+  }
+  if (/^https?:\/\//i.test(tok) || /^www\./i.test(tok) || looksLikeDomain(tok)) return linkFromUrl(tok) || { kind: 'bad' }
+  if (/^@?[A-Za-z0-9_.-]{1,80}$/.test(tok) && /[A-Za-z0-9]/.test(tok)) return { kind: 'name', name: tok.replace(/^@/, '') }
+  return { kind: 'bad' }
+}
+
+/* Any mix, any separator (or none): profile links, websites, "site: name", @name@server, emails, bare usernames. */
+function parseEntries(text) {
+  const out = { accounts: [], websites: [], emails: [], names: [], bad: [] }
+  const seen = new Set()
+  const once = (key, list, value) => {
+    if (seen.has(key)) return
+    seen.add(key)
+    list.push(value)
+  }
+  // "GitHub: octocat" stays one entry.
+  const glued = String(text || '').replace(/\b([A-Za-z][A-Za-z.]{0,15})\s*:\s+(?=[@A-Za-z0-9])(?![A-Za-z][A-Za-z0-9+.-]*:\/\/|www\.)/g, (m, label) => (SITE_ALIASES[label.toLowerCase()] ? `${label}:` : m))
+  for (const piece of glued.split(/[\s,;|<>()[\]{}"'`]+/)) {
+    if (/^[A-Za-z][\w./ -]{0,20}:$/.test(piece)) continue // a label such as "Website:"
+    const tok = piece.replace(/^[.:]+/, '').replace(/[.,:;!?]+$/, '')
+    if (!tok || !/[A-Za-z0-9]/.test(tok)) continue // bullets and punctuation
+    const c = classifyEntry(tok)
+    if (c.kind === 'account') once(`a:${c.platform}:${c.handle.toLowerCase()}`, out.accounts, { platform: c.platform, handle: c.handle })
+    else if (c.kind === 'website') once(`w:${c.url.toLowerCase()}`, out.websites, c.url)
+    else if (c.kind === 'email') once(`e:${c.email}`, out.emails, c.email)
+    else if (c.kind === 'name') once(`n:${c.name.toLowerCase()}`, out.names, c.name)
+    else out.bad.push(tok)
+  }
+  return out
+}
+
+function sourceLabel(src) {
+  const v = String(src || '').trim()
+  if (!v || /^you$/i.test(v)) return 'You'
+  if (/^local/i.test(v)) return 'Your files'
+  if (v === 'discovered') return 'Found by Optic'
+  return v
+}
+
+function baseName(p) {
+  return (
+    String(p || '')
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || String(p || '')
+  )
+}
+
+function errText(e) {
+  const m = String((e && e.message) || e || 'Something went wrong.')
+  const detail = m.match(/"detail"\s*:\s*"([^"]+)"/)
+  return (detail ? detail[1] : m).replace(/^Error:\s*/, '')
+}
+
+/* Hermes Desktop's own bridge: the native folder picker and real paths for dropped folders. */
+function desktopBridge() {
+  return (typeof window !== 'undefined' && window.hermesDesktop) || null
+}
+function canPickFolders() {
+  const d = desktopBridge()
+  return Boolean(d && typeof d.selectPaths === 'function')
+}
+async function pickFolders(defaultPath) {
+  const picked = await desktopBridge().selectPaths({
+    title: 'Choose folders for Optic to read',
+    directories: true,
+    multiple: true,
+    defaultPath: defaultPath || undefined
+  })
+  return Array.isArray(picked) ? picked.filter(Boolean) : []
+}
+function droppedPaths(dataTransfer) {
+  const d = desktopBridge()
+  return Array.from((dataTransfer && dataTransfer.files) || [])
+    .map(f => {
+      try {
+        return (d && typeof d.getPathForFile === 'function' ? d.getPathForFile(f) : '') || f.path || ''
+      } catch {
+        return ''
+      }
+    })
+    .filter(Boolean)
+}
+function normalizeTypedPath(raw) {
+  let p = String(raw || '').trim().replace(/^["']+|["']+$/g, '')
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(new URL(p).pathname)
+    } catch {
+      /* keep what was typed */
+    }
+  }
+  if (!p) return ''
+  if (p === '~' || /^(~[\\/]|\/|[A-Za-z]:[\\/]|\\\\)/.test(p)) return p
+  return `~/${p.replace(/^\.[\\/]/, '')}`
+}
+const draggingFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files')
 
 async function dispatchHermesSession(title, promptText) {
   const profile = host.state.profile.get()
@@ -900,28 +1812,345 @@ function findingKeyFor(item) {
   return base.replace(/^(hyg-|ev-)/, '')
 }
 
-function OpticHumanApp({ ctx }) {
+function cleanSignals(map) {
+  const out = {}
+  for (const [k, v] of Object.entries(map || {})) {
+    const s = String(v || '').trim()
+    if (s) out[k] = s
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function formatWhen(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function latestTraceLine(job) {
+  const trace = (job && job.trace) || []
+  const last = trace.length ? trace[trace.length - 1] : null
+  return (last && last.detail) || (job && job.phase) || ''
+}
+
+/* ── Setup wizard ─────────────────────────────────────────────────────── */
+function SetupWizard({ s }) {
+  const step = s.step
+  const isRun = step >= RUN_STEP
+  const page = isRun ? null : SETUP_STEPS[step]
+  const runState = s.runState
+  const [ready, setReady] = useState(false)
+  const pageRef = useRef(null)
+  const lens = LENS_BY_ID[s.lens] || LENS_TABS[0]
+
+  const blocks = (() => {
+    if (isRun && runState === 'done') {
+      return [
+        h('p', { className: 'ox-lede' }, 'Your readout is ready.'),
+        s.summary
+          ? h('div', { className: 'ox-sunk-note' }, h('span', { className: 'ox-dim' }, `${lens.readHeading}:`), h('b', null, s.summary))
+          : null,
+        h('p', null, s.fixCount ? `${plural(s.fixCount, 'thing')} to fix.` : 'Nothing urgent.')
+      ]
+    }
+    if (isRun && runState === 'failed') {
+      return [
+        h('p', { className: 'ox-lede' }, 'The check didn’t finish.'),
+        h('div', { className: 'ox-sunk-note' }, s.runError || 'Something went wrong.')
+      ]
+    }
+    if (isRun) {
+      return [
+        h('div', { className: 'ox-now' }, h('span', { className: 'ox-dim' }, 'Now: '), s.nowLine || 'Starting…', h('span', { className: 'ox-caret', 'aria-hidden': true }, '_')),
+        h(Progress, { value: s.progress }),
+        h(PhaseList, { phaseStates: s.phaseStates, runExternal: s.runExternal })
+      ]
+    }
+    switch (page.id) {
+      case 'welcome':
+        return [
+          h('p', { className: 'ox-lede' }, 'Optic shows you how you come across online — to a recruiter, an investor, a visa reviewer or a stranger — before they look you up.'),
+          h('p', null, 'It reads what is already on this Mac and what is public, then gives you a short list of things worth fixing. It is a mirror, not a score.'),
+          h('p', null, 'Setup goes one page at a time. Nothing is checked until the last page, and you can go back and change any answer.'),
+          h('p', null, 'Click Next to continue.')
+        ]
+      case 'promise':
+        return [
+          h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '1'), h('p', null, h('b', null, 'Read offline.'), ' The folders you pick, on this Mac.')),
+          h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '2'), h('p', null, h('b', null, 'Erase working copies.'), ' Before anything goes online.')),
+          h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '3'), h('p', null, h('b', null, 'Check what’s public.'), ' If you turn it on.'))
+        ]
+      case 'consent':
+        return [
+          h(Check, { checked: s.age18, onChange: s.setAge18, label: 'I am 18 or older.' }),
+          h(Check, { checked: s.firstParty, onChange: s.setFirstParty, label: 'I am checking only myself.' })
+        ]
+      case 'reader':
+        return [
+          h(
+            'div',
+            { className: 'ox-radios', role: 'radiogroup', 'aria-label': 'Reader' },
+            LENS_TABS.map(t =>
+              h(Radio, { key: t.id, name: 'ox-setup-lens', checked: s.lensPicked && s.lens === t.id, onChange: () => s.pickLens(t.id), label: t.label, sub: t.who })
+            )
+          ),
+          h(
+            'div',
+            null,
+            h('label', { className: 'ox-label', htmlFor: 'ox-setup-goal' }, 'How should they see you? (optional)'),
+            h('input', { id: 'ox-setup-goal', className: 'ox-input', value: s.goal, onChange: e => s.setGoal(e.target.value), placeholder: lens.goalHint }),
+            s.goalSuggestion && s.goalSuggestion !== s.goal.trim()
+              ? h(
+                  'div',
+                  { className: 'ox-row ox-suggest' },
+                  h('span', { className: 'ox-dim' }, 'Suggested:'),
+                  h('q', { className: 'ox-grow' }, s.goalSuggestion),
+                  h(Btn, { small: true, onClick: () => s.setGoal(s.goalSuggestion) }, 'Use this')
+                )
+              : null
+          )
+        ]
+      case 'accounts':
+        return [
+          s.candidates.length > 0
+            ? h(
+                'div',
+                { className: 'ox-stack' },
+                h('div', null, 'Are these yours?'),
+                s.candidates.slice(0, 4).map(p => {
+                  const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
+                  const ans = s.answered[key]
+                  return h(
+                    'div',
+                    { key, className: 'ox-row ox-between' },
+                    h(
+                      'span',
+                      null,
+                      `${SITE_LABELS[p.platform] || p.platform} ${p.target} `,
+                      p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, 'view ↗') : null
+                    ),
+                    ans
+                      ? h('span', { className: 'ox-chip' }, ans === 'yes' ? 'Yours' : 'Not you')
+                      : h(
+                          'span',
+                          { className: 'ox-row' },
+                          h(Btn, { small: true, onClick: () => s.answerProfile(p.platform, p.target, true) }, 'Yes, mine'),
+                          h(Btn, { small: true, onClick: () => s.answerProfile(p.platform, p.target, false) }, 'Not me')
+                        )
+                  )
+                })
+              )
+            : null,
+          h(AccountsEditor, {
+            idPrefix: 'ox-s',
+            rows: s.linkRows,
+            onAdd: s.addLinks,
+            onRemove: s.removeLink,
+            hasEmail: s.hasEmail,
+            checkBreaches: s.checkBreaches,
+            setCheckBreaches: s.setCheckBreaches,
+            listHeight: 104
+          })
+        ]
+      case 'folders': {
+        const sc = s.scope || {}
+        return [
+          h('p', null, 'Add folders with your resume, LinkedIn export or social archives.'),
+          h(FoldersEditor, {
+            idPrefix: 'ox-s',
+            roots: s.roots,
+            extraSet: s.extraScopeSet,
+            onAddPaths: s.addFolders,
+            onRemove: s.onRemoveFolder,
+            defaultPath: s.folderStart,
+            listHeight: 108
+          }),
+          h(
+            'p',
+            { className: 'ox-dim' },
+            `Found: ${plural((sc.resumes || []).length, 'resume')} · ${plural((sc.localRepos || []).length, 'git repo')} · ${plural(
+              (sc.hermesMemoryFiles || []).length,
+              'Hermes note'
+            )}`
+          )
+        ]
+      }
+      case 'web':
+        return [
+          h(Check, { checked: s.runExternal, onChange: s.setRunExternal, label: 'Also check public sources' }),
+          h('div', { className: 'ox-form' }, h('label', { htmlFor: 'ox-s-region' }, 'Reader context:'), h(Select, { id: 'ox-s-region', value: s.region, onChange: s.setRegion, options: REGIONS })),
+          s.steeringReady
+            ? null
+            : h(
+                'div',
+                { className: 'ox-sunk-note' },
+                h('p', null, 'First impressions need a small model:'),
+                h('div', { className: 'ox-row' }, h('code', { className: 'ox-code' }, 'hermes optic setup'), h(Btn, { small: true, onClick: () => s.copy('hermes optic setup', 'setup command') }, 'Copy'))
+              ),
+          h(Check, { checked: s.runHostLlm, onChange: s.setRunHostLlm, label: 'Let Hermes polish the wording' })
+        ]
+      case 'review': {
+        const accounts = s.linkRows.filter(r => r.kind === 'account').map(r => `${r.site} ${r.value}`)
+        const sites = s.linkRows.filter(r => r.kind === 'website').map(r => r.value)
+        const emails = s.linkRows.filter(r => r.kind === 'email').map(r => r.value)
+        const rows = [
+          ['Reader', `${lens.label} — ${lens.who}`],
+          ['Goal', s.goal.trim() || 'Not set'],
+          ['Accounts', accounts.length ? accounts.join(', ') : 'None'],
+          ['Websites', sites.length ? sites.join(', ') : 'None'],
+          ['Email', emails.length ? `${plural(emails.length, 'address', 'addresses')}${s.checkBreaches ? ' + breach lists' : ''}` : 'None'],
+          ['Folders', plural(s.roots.length, 'folder')],
+          ['Public check', s.runExternal ? 'Yes' : 'No'],
+          ['Context', (REGIONS.find(r => r[0] === s.region) || REGIONS[0])[1]],
+          ['Wording', s.runHostLlm ? 'Hermes' : 'This Mac']
+        ]
+        return [
+          h(
+            'div',
+            { className: 'ox-review' },
+            h('table', null, h('tbody', null, rows.map(([k, v]) => h('tr', { key: k }, h('th', { scope: 'row' }, k), h('td', null, v)))))
+          ),
+          s.canRun ? null : h('div', { className: 'ox-tip' }, 'Tick both boxes on Consent first.')
+        ]
+      }
+      default:
+        return []
+    }
+  })().filter(Boolean)
+
+  const blockCount = blocks.length
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      setReady(true)
+      return undefined
+    }
+    setReady(false)
+    const t = setTimeout(() => setReady(true), 220 + blockCount * 160)
+    return () => clearTimeout(t)
+  }, [step, runState])
+
+  useEffect(() => {
+    if (pageRef.current) pageRef.current.focus({ preventScroll: true })
+  }, [step, runState])
+
+  const gate = page ? (page.id === 'consent' ? s.age18 && s.firstParty : page.id === 'reader' ? s.lensPicked : true) : false
+  const canNext = ready && gate
+  const backDisabled = step === 0 || (isRun && runState !== 'failed')
+  const cancelDisabled = isRun && runState === 'running'
+  const onBack = () => s.setStep(isRun ? RUN_STEP - 1 : Math.max(0, step - 1))
+  let primary
+  if (isRun) {
+    primary = { label: 'Finish', disabled: runState !== 'done', onClick: s.onFinish }
+  } else if (page.id === 'review') {
+    primary = { label: 'Run my first check', disabled: !canNext || !s.canRun, onClick: s.onRun }
+  } else {
+    primary = { label: h('span', null, h('u', null, 'N'), 'ext >'), name: 'Next', keys: 'Alt+N', disabled: !canNext, onClick: () => s.setStep(step + 1) }
+  }
+
+  const title = isRun
+    ? runState === 'done'
+      ? 'Optic Setup is complete'
+      : runState === 'failed'
+        ? 'Setup needs another try'
+        : 'Checking your footprint'
+    : page.title
+  const glyph = isRun ? (runState === 'done' ? 'check' : runState === 'failed' ? 'cross' : 'hourglass') : page.glyph
+
+  function onKeyDown(e) {
+    const tag = (e.target && e.target.tagName) || ''
+    if (e.key === 'Escape' && !cancelDisabled) {
+      e.preventDefault()
+      s.onCancel()
+    } else if (e.key === 'Enter' && tag !== 'BUTTON' && tag !== 'TEXTAREA' && tag !== 'A' && !primary.disabled) {
+      e.preventDefault()
+      primary.onClick()
+    } else if (e.altKey && e.code === 'KeyN' && !primary.disabled && !isRun && page.id !== 'review') {
+      e.preventDefault()
+      primary.onClick()
+    } else if (e.altKey && e.code === 'KeyB' && !backDisabled) {
+      e.preventDefault()
+      onBack()
+    }
+  }
+
+  return h(
+    'div',
+    { className: 'ox-setup' },
+    h('div', { className: 'ox-setup-brand', 'aria-hidden': true }, 'Optic Setup'),
+    h(
+      'div',
+      { className: 'ox-setup-stage' },
+      h(
+        'div',
+        { className: 'ox-dialog ox-wizard', role: 'dialog', 'aria-labelledby': 'ox-wiz-title', onKeyDown },
+        h(TitleBar, { title: 'Optic Setup', onClose: cancelDisabled ? undefined : s.onCancel }),
+        h(
+          'div',
+          { className: 'ox-wizard-main' },
+          h(
+            'div',
+            { className: 'ox-wizard-art', 'aria-hidden': true },
+            h(Crt, { size: 96, glyph }),
+            h(
+              'ol',
+              { className: 'ox-wizard-steps' },
+              SETUP_STEPS.map((st, i) =>
+                h(
+                  'li',
+                  { key: st.id, className: i < step ? 'is-done' : i === step ? 'is-current' : '' },
+                  h('span', null, i < step ? '✓' : i === step ? '►' : ''),
+                  h('span', null, st.nav)
+                )
+              )
+            )
+          ),
+          h(
+            'div',
+            { key: `page-${step}-${runState}`, className: 'ox-wizard-page', ref: pageRef, tabIndex: -1 },
+            h('h2', { id: 'ox-wiz-title', className: 'ox-wizard-title' }, title),
+            ...blocks.map((b, i) => h('div', { key: `b${i}`, className: 'ox-reveal', style: { animationDelay: `${90 + i * 160}ms` } }, b))
+          )
+        ),
+        h('div', { className: 'ox-sep' }),
+        h(
+          'div',
+          { className: 'ox-wizard-nav' },
+          h(
+            'span',
+            { className: 'ox-dim', 'aria-live': 'polite' },
+            isRun ? (runState === 'running' ? `Checking… ${Math.round(Number(s.progress) || 0)}%` : '') : `Step ${step + 1} of ${SETUP_STEPS.length}`
+          ),
+          h('span', { className: 'ox-grow' }),
+          h(Btn, { onClick: onBack, disabled: backDisabled, label: 'Back', keys: 'Alt+B' }, h('span', null, '< ', h('u', null, 'B'), 'ack')),
+          h(Btn, { primary: true, disabled: primary.disabled, onClick: primary.onClick, label: primary.name, keys: primary.keys }, primary.label),
+          h(Btn, { className: 'ox-gap-left', onClick: s.onCancel, disabled: cancelDisabled }, 'Cancel')
+        )
+      )
+    )
+  )
+}
+
+/* ── Main window ──────────────────────────────────────────────────────── */
+function OpticApp({ ctx }) {
   const qc = useQueryClient()
   const rest = ctx && typeof ctx.rest === 'function' ? ctx.rest : null
+  const [setupRec] = useState(() => loadSetup())
 
-  const [activeLensId, setActiveLensId] = useState('career')
+  const [activeLensId, setActiveLensId] = useState(LENS_BY_ID[setupRec.lens] ? setupRec.lens : 'career')
   const [subView, setSubView] = useState('readout') // 'readout' | 'simulator' | 'map' | 'privacy'
-  const [region, setRegion] = useState('global')
-  const [regionTouched, setRegionTouched] = useState(false)
-  const [age18, setAge18] = useState(true)
-  const [firstParty, setFirstParty] = useState(true)
-  const [runExternal, setRunExternal] = useState(true)
-  const [runHostLlm, setRunHostLlm] = useState(false)
+  const [region, setRegion] = useState(REGION_IDS.includes(setupRec.region) ? setupRec.region : 'global')
+  const [regionTouched, setRegionTouched] = useState(REGION_IDS.includes(setupRec.region))
+  const [age18, setAge18] = useState(setupRec.consented === true)
+  const [firstParty, setFirstParty] = useState(setupRec.consented === true)
+  const [runExternal, setRunExternal] = useState(setupRec.runExternal !== false)
+  const [runHostLlm, setRunHostLlm] = useState(setupRec.runHostLlm === true)
 
-  const [showSetupOptions, setShowSetupOptions] = useState(false)
-  const [extraHandles, setExtraHandles] = useState('')
-  const [extraWebsite, setExtraWebsite] = useState('')
-  const [extraEmails, setExtraEmails] = useState('')
+  const [extraEmails, setExtraEmails] = useState([]) // this session only; never saved
   const [checkBreaches, setCheckBreaches] = useState(false)
-  const [newScopePath, setNewScopePath] = useState('')
-  const [confirmClear, setConfirmClear] = useState(false)
   const [answered, setAnswered] = useState({})
   const [showResolved, setShowResolved] = useState(false)
+  const [selectedFixId, setSelectedFixId] = useState(null)
 
   const [simSignalByLens, setSimSignalByLens] = useState({})
   const [simDraftByLens, setSimDraftByLens] = useState({})
@@ -930,8 +2159,19 @@ function OpticHumanApp({ ctx }) {
 
   const [activeJobId, setActiveJobId] = useState(null)
   const [jobState, setJobState] = useState(null)
+  const [jobError, setJobError] = useState('')
+  const [pollIssue, setPollIssue] = useState('')
   const [notice, setNotice] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [dialog, setDialog] = useState(null) // 'wipe' | 'about' | 'quitSetup'
+
+  const [wizOpen, setWizOpen] = useState(false)
+  const [wizStep, setWizStep] = useState(0)
+  const [lensPicked, setLensPicked] = useState(Boolean(setupRec.done))
+  const [setupGoal, setSetupGoal] = useState('')
+  const [wizStarted, setWizStarted] = useState(false)
+  const [wizError, setWizError] = useState('')
+  const autoOpened = useRef(false)
 
   const overviewQuery = useQuery({
     queryKey: OVERVIEW_KEY,
@@ -940,49 +2180,63 @@ function OpticHumanApp({ ctx }) {
     staleTime: 10000
   })
 
-  useEffect(() => {
-    if (!confirmClear) return
-    const t = setTimeout(() => setConfirmClear(false), 4500)
-    return () => clearTimeout(t)
-  }, [confirmClear])
-
   const scope = overviewQuery.data?.scope || null
   const savedProfile = overviewQuery.data?.profile || null
   const resolutions = overviewQuery.data?.resolutions || {}
   const driftByLens = overviewQuery.data?.driftByLens || {}
   const savedReports = overviewQuery.data?.reports || []
+  const steering = overviewQuery.data?.steering || null
   const latestSavedJob = overviewQuery.data?.latestJob || null
   const effectiveJob = jobState || latestSavedJob || null
+
+  // First visit: open Setup when nothing has been checked yet. People who already
+  // ran checks before Setup existed keep their consent and are not interrupted.
+  useEffect(() => {
+    if (autoOpened.current || !overviewQuery.isSuccess) return
+    autoOpened.current = true
+    const hasReports = (overviewQuery.data?.reports || []).length > 0
+    if (hasReports) {
+      if (setupRec.consented === undefined) {
+        setAge18(true)
+        setFirstParty(true)
+      }
+      return
+    }
+    if (!setupRec.done) {
+      setWizStep(Math.min(Number(setupRec.step) || 0, RUN_STEP - 1))
+      setWizOpen(true)
+    }
+  }, [overviewQuery.isSuccess])
 
   useEffect(() => {
     if (regionTouched) return
     const savedRegion = latestSavedJob?.region
-    if (savedRegion === 'global' || savedRegion === 'us' || savedRegion === 'india') {
-      setRegion(savedRegion)
-    }
+    if (REGION_IDS.includes(savedRegion)) setRegion(savedRegion)
   }, [latestSavedJob?.region, regionTouched])
 
   useEffect(() => {
-    if (!activeJobId || !rest) return
+    if (!activeJobId || !rest) return undefined
     let cancelled = false
     const timer = setInterval(async () => {
       try {
         const res = await rest(`/jobs/${encodeURIComponent(activeJobId)}`)
         if (cancelled || !res?.job) return
+        setPollIssue('')
         setJobState(res.job)
         if (res.job.status === 'completed' || res.job.status === 'failed') {
           clearInterval(timer)
           setActiveJobId(null)
           await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
           if (res.job.status === 'completed') {
+            setJobError('')
             setNotice('Your readout is ready.')
             setSubView('readout')
           } else {
-            setErrorMsg(res.job.error || 'Check failed.')
+            setJobError(res.job.error || 'The check did not finish.')
           }
         }
       } catch (e) {
-        if (!cancelled) setErrorMsg(e?.message || String(e))
+        if (!cancelled) setPollIssue(`Lost contact with Optic: ${e?.message || String(e)}`)
       }
     }, 1000)
     return () => {
@@ -992,7 +2246,7 @@ function OpticHumanApp({ ctx }) {
   }, [activeJobId, rest, qc])
 
   useEffect(() => {
-    if (!notice) return
+    if (!notice) return undefined
     const t = setTimeout(() => setNotice(''), 4200)
     return () => clearTimeout(t)
   }, [notice])
@@ -1011,9 +2265,7 @@ function OpticHumanApp({ ctx }) {
   const activeLensMeta = LENS_BY_ID[activeLensId] || LENS_TABS[0]
   const activeSavedSummary = latestByLens[activeLensId] || null
   const activeScanId =
-    (jobReportsByLens[activeLensId] && jobReportsByLens[activeLensId].scanId) ||
-    (activeSavedSummary && activeSavedSummary.scanId) ||
-    null
+    (jobReportsByLens[activeLensId] && jobReportsByLens[activeLensId].scanId) || (activeSavedSummary && activeSavedSummary.scanId) || null
 
   const reportDetailQuery = useQuery({
     queryKey: ['plugin-optic', 'report', activeScanId],
@@ -1027,6 +2279,7 @@ function OpticHumanApp({ ctx }) {
   const isRunning = Boolean(activeJobId) || jobState?.status === 'running'
   const purgeReceipt = effectiveJob?.purgeReceipt || null
   const coverage = effectiveJob?.coverage || null
+  const progress = Math.max(4, Number(jobState?.progress) || 6)
 
   const savedProfileCandidates = (savedProfile?.accounts || [])
     .filter(a => a.status === 'candidate')
@@ -1045,10 +2298,9 @@ function OpticHumanApp({ ctx }) {
 
   const savedConfirmedHandles = (savedProfile?.accounts || [])
     .filter(a => a.status === 'confirmed')
-    .map(a => ({ platform: a.platform, handle: a.handle, url: a.url }))
+    .map(a => ({ platform: a.platform, handle: a.handle, url: a.url, source: a.source === 'you' ? 'You' : a.source || '' }))
   const savedWebsites = (savedProfile?.websites || []).map(w => w.url).filter(Boolean)
-  const publicFootprint =
-    effectiveJob?.publicFootprint ||
+  const publicFootprint = effectiveJob?.publicFootprint ||
     currentReport?.publicFootprint || {
       handles: savedConfirmedHandles.length ? savedConfirmedHandles : scope?.identity?.handles || [],
       websites: savedWebsites.length ? savedWebsites : scope?.identity?.websites || [],
@@ -1057,27 +2309,55 @@ function OpticHumanApp({ ctx }) {
   const detectedHandles = publicFootprint.handles || []
   const detectedWebsites = publicFootprint.websites || []
   const extraScopeSet = new Set(scope?.extraRoots || [])
+  const roots = scope?.allowedRoots || []
+
+  const rejectedKeys = new Set(
+    (savedProfile?.accounts || []).filter(a => a.status === 'rejected').map(a => `${String(a.platform || '').toLowerCase()}:${String(a.handle || '').toLowerCase()}`)
+  )
+  const foundAccounts = (() => {
+    const seen = new Set()
+    const out = []
+    for (const a of [...savedConfirmedHandles, ...(scope?.identity?.handles || [])]) {
+      const k = `${String(a.platform || '').toLowerCase()}:${String(a.handle || '').toLowerCase()}`
+      if (!a.handle || seen.has(k) || rejectedKeys.has(k)) continue
+      seen.add(k)
+      out.push({ platform: a.platform, handle: a.handle, source: a.source || '' })
+    }
+    return out
+  })()
+
+  const savedWebsiteEntries = (savedProfile?.websites || []).filter(w => w && w.url)
+  const linkRows = [
+    ...foundAccounts.map(a => ({
+      key: `a:${a.platform}:${a.handle}`,
+      kind: 'account',
+      platform: a.platform,
+      handle: a.handle,
+      site: SITE_LABELS[a.platform] || a.platform,
+      value: `@${a.handle}`,
+      from: sourceLabel(a.source),
+      removable: true
+    })),
+    ...savedWebsiteEntries.map(w => ({ key: `w:${w.url}`, kind: 'website', site: 'Website', value: w.url, from: sourceLabel(w.source), removable: true })),
+    ...(scope?.identity?.websites || [])
+      .filter(url => typeof url === 'string' && !savedWebsiteEntries.some(w => w.url === url))
+      .map(url => ({ key: `w:${url}`, kind: 'website', site: 'Website', value: url, from: 'Your files', removable: false })),
+    ...extraEmails.map(e => ({ key: `e:${e}`, kind: 'email', site: 'Email', value: e, from: 'This session', removable: true }))
+  ]
+  const folderStart = (roots.find(r => /documents/i.test(String(r.label || ''))) || {}).path || ''
 
   const activeAudienceRead =
-    (effectiveJob?.steeredPerspectives?.perspectives &&
-      effectiveJob.steeredPerspectives.perspectives[activeLensId]) ||
+    (effectiveJob?.steeredPerspectives?.perspectives && effectiveJob.steeredPerspectives.perspectives[activeLensId]) ||
     currentReport?.steeredPerspectives?.perspective ||
-    (currentReport?.steeredPerspectives?.perspectives &&
-      currentReport.steeredPerspectives.perspectives[activeLensId]) ||
+    (currentReport?.steeredPerspectives?.perspectives && currentReport.steeredPerspectives.perspectives[activeLensId]) ||
     currentReport?.readout?.audienceRead ||
     null
 
-  async function handleStartAudit() {
-    if (!rest) {
-      setErrorMsg('Optic backend is unavailable. Restart Hermes Desktop and try again.')
-      return
-    }
-    if (!age18 || !firstParty) {
-      setErrorMsg('Please confirm that you are 18+ and checking only yourself.')
-      return
-    }
-    setErrorMsg('')
-    setConfirmClear(false)
+  async function startAudit(extraSignals) {
+    if (!rest) return 'Optic backend is unavailable. Restart Hermes Desktop and try again.'
+    if (!age18 || !firstParty) return 'Please confirm that you are 18+ and checking only yourself.'
+    setJobError('')
+    setPollIssue('')
     try {
       const res = await rest('/jobs/auto', {
         method: 'POST',
@@ -1085,13 +2365,11 @@ function OpticHumanApp({ ctx }) {
           region,
           age_18_affirmed: age18,
           first_party_consent: firstParty,
-          handles: extraHandles.trim() || undefined,
-          website_url: extraWebsite.trim() || undefined,
-          emails: extraEmails.trim() || undefined,
-          check_breaches: Boolean(checkBreaches && extraEmails.trim()),
+          emails: extraEmails.length ? extraEmails : undefined,
+          check_breaches: Boolean(checkBreaches && extraEmails.length),
           external: runExternal,
           probe_public_urls: runExternal,
-          signal_overrides: Object.keys(simSignalByLens).length ? simSignalByLens : undefined,
+          signal_overrides: cleanSignals({ ...simSignalByLens, ...(extraSignals || {}) }),
           use_llm: runHostLlm,
           use_steering: true
         }
@@ -1099,34 +2377,121 @@ function OpticHumanApp({ ctx }) {
       if (res?.job?.jobId) {
         setJobState(res.job)
         setActiveJobId(res.job.jobId)
+        return ''
       }
+      return 'Optic did not start the check.'
     } catch (e) {
-      setErrorMsg(e?.message || String(e))
+      return e?.message || String(e)
     }
   }
 
-  async function handleAddScopeFolder() {
-    if (!rest || !newScopePath.trim()) return
-    setErrorMsg('')
-    try {
-      await rest('/scope', { method: 'POST', body: { action: 'add', path: newScopePath.trim() } })
-      setNewScopePath('')
-      await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
-      setNotice('Folder added.')
-    } catch (e) {
-      setErrorMsg(e?.message || String(e))
-    }
+  async function handleStartAudit() {
+    const err = await startAudit()
+    if (err) setErrorMsg(err)
   }
 
-  async function handleRemoveScopeFolder(path) {
-    if (!rest) return
-    setErrorMsg('')
+  async function addScopePaths(paths) {
+    const added = []
+    const failed = []
+    if (!rest) return { added, failed: ['Optic backend is unavailable. Restart Hermes Desktop and try again.'] }
+    for (const p of paths) {
+      try {
+        await rest('/scope', { method: 'POST', body: { action: 'add', path: p } })
+        added.push(p)
+      } catch (e) {
+        failed.push(errText(e))
+      }
+    }
+    if (added.length) await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
+    return { added, failed }
+  }
+
+  async function removeScopePath(path) {
+    if (!rest) return 'Optic backend is unavailable.'
     try {
       await rest('/scope', { method: 'POST', body: { action: 'remove', path } })
       await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
-      setNotice('Folder removed.')
+      return ''
     } catch (e) {
-      setErrorMsg(e?.message || String(e))
+      return errText(e)
+    }
+  }
+
+  /* Accounts and websites are saved to your Optic profile; emails stay in this session only. */
+  async function addLinks({ accounts = [], websites = [], emails = [] }) {
+    const added = []
+    const failed = []
+    if ((accounts.length || websites.length) && !rest) return { added, failed: ['Optic backend is unavailable. Restart Hermes Desktop and try again.'] }
+    for (const a of accounts) {
+      const name = `${SITE_LABELS[a.platform] || a.platform} @${a.handle}`
+      try {
+        await rest('/profile', { method: 'POST', body: { action: 'add', platform: a.platform, handle: a.handle } })
+        added.push(name)
+      } catch (e) {
+        failed.push(`${name}: ${errText(e)}`)
+      }
+    }
+    for (const url of websites) {
+      try {
+        await rest('/profile', { method: 'POST', body: { action: 'add_website', url } })
+        added.push(url.replace(/^https?:\/\//, ''))
+      } catch (e) {
+        failed.push(`${url}: ${errText(e)}`)
+      }
+    }
+    const newEmails = emails.filter(e => !extraEmails.includes(e))
+    if (newEmails.length) {
+      setExtraEmails(prev => [...prev, ...newEmails.filter(e => !prev.includes(e))])
+      added.push(...newEmails)
+    }
+    if (accounts.length || websites.length) await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
+    return { added, failed }
+  }
+
+  async function removeLink(row) {
+    if (row.kind === 'email') {
+      setExtraEmails(prev => prev.filter(e => e !== row.value))
+      return ''
+    }
+    if (!rest) return 'Optic backend is unavailable.'
+    try {
+      if (row.kind === 'account') await rest('/profile', { method: 'POST', body: { action: 'reject', platform: row.platform, handle: row.handle } })
+      else await rest('/profile', { method: 'POST', body: { action: 'remove_website', url: row.value } })
+      await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
+      return ''
+    } catch (e) {
+      return errText(e)
+    }
+  }
+
+  async function addFoldersFromMenu() {
+    setSubView('privacy')
+    if (!canPickFolders()) {
+      setTimeout(() => {
+        const el = document.getElementById('ox-p-folder-path')
+        if (el) el.focus()
+      }, 0)
+      return
+    }
+    try {
+      const picked = await pickFolders(folderStart)
+      if (!picked.length) return
+      const res = await addScopePaths(picked)
+      if (res.failed.length) setErrorMsg(res.failed.join(' '))
+      else setNotice(res.added.length === 1 ? `Added ${baseName(res.added[0])}.` : `Added ${res.added.length} folders.`)
+    } catch (e) {
+      setErrorMsg(errText(e))
+    }
+  }
+
+  async function installModelWithHermes() {
+    try {
+      await dispatchHermesSession(
+        'Optic · Install first impressions',
+        'Please run `hermes optic setup` in a terminal on this machine. It installs the small on-device model Optic uses to write first impressions (a one-time download). Tell me when it has finished.'
+      )
+    } catch (e) {
+      setErrorMsg(errText(e))
     }
   }
 
@@ -1137,11 +2502,7 @@ function OpticHumanApp({ ctx }) {
     try {
       await rest('/resolutions', {
         method: 'POST',
-        body: {
-          finding_key: fkey,
-          status,
-          title: item?.title || item?.excerpt || ''
-        }
+        body: { finding_key: fkey, status, title: item?.title || item?.excerpt || '' }
       })
       await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
       setNotice(status === 'fixed' ? 'Marked done.' : status === 'ignored' ? 'Dismissed.' : 'Moved back to your list.')
@@ -1153,7 +2514,6 @@ function OpticHumanApp({ ctx }) {
   async function handleRunSimulation() {
     if (!rest || !currentReport || simRunning) return
     setSimRunning(true)
-    setErrorMsg('')
     const draftSignal =
       simSignalByLens[activeLensId] !== undefined ? simSignalByLens[activeLensId] : currentReport.intendedSignal || ''
     const draftText = simDraftByLens[activeLensId] || ''
@@ -1173,9 +2533,7 @@ function OpticHumanApp({ ctx }) {
           use_steering: true
         }
       })
-      if (res?.simulatedReport) {
-        setSimResultByLens(prev => ({ ...prev, [activeLensId]: res }))
-      }
+      if (res?.simulatedReport) setSimResultByLens(prev => ({ ...prev, [activeLensId]: { ...res, forDraft: draftText, forGoal: draftSignal } }))
     } catch (e) {
       setErrorMsg(e?.message || String(e))
     } finally {
@@ -1183,17 +2541,21 @@ function OpticHumanApp({ ctx }) {
     }
   }
 
+  function dispatch(title, prompt) {
+    dispatchHermesSession(title, prompt).catch(e => setErrorMsg(e?.message || String(e)))
+  }
+
   function handleDispatchFindingToHermes(item, sourcePlatform) {
     const title = item?.title || item?.excerpt || 'Footprint item'
     const detail = item?.why || item?.fix || item?.rationale || item?.inferenceNote || ''
     const toolLens = activeLensId === 'shadow' ? 'privacy' : activeLensId
-    dispatchHermesSession(
+    dispatch(
       `Optic · ${String(title).slice(0, 48)}`,
       `Help me fix this item from my Optic check (lens=${toolLens}${sourcePlatform ? `, source=${sourcePlatform}` : ''}):\n\n` +
         `What showed up: ${title}\n` +
         (detail ? `Context: ${detail}\n\n` : '\n') +
         `Check any relevant local files or draft the exact wording I should paste, and walk me through it simply.`
-    ).catch(e => setErrorMsg(e?.message || String(e)))
+    )
   }
 
   async function answerProfile(platform, target, mine) {
@@ -1201,10 +2563,7 @@ function OpticHumanApp({ ctx }) {
     const handle = String(target || '').replace(/^@/, '')
     const key = `${platform}:${handle}`.toLowerCase()
     try {
-      await rest('/profile', {
-        method: 'POST',
-        body: { action: mine ? 'confirm' : 'reject', platform, handle }
-      })
+      await rest('/profile', { method: 'POST', body: { action: mine ? 'confirm' : 'reject', platform, handle } })
       setAnswered(prev => ({ ...prev, [key]: mine ? 'yes' : 'no' }))
       await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
       setNotice(mine ? `Added @${handle} (${platform}) to your accounts.` : `Noted — won't ask about @${handle} on ${platform} again.`)
@@ -1214,20 +2573,15 @@ function OpticHumanApp({ ctx }) {
   }
 
   async function handleWipe() {
+    setDialog(null)
     if (!rest) return
-    if (!confirmClear) {
-      setConfirmClear(true)
-      return
-    }
-    setConfirmClear(false)
-    setErrorMsg('')
     try {
       await rest('/wipe', { method: 'POST', body: {} })
       setJobState(null)
       setActiveJobId(null)
       setSimResultByLens({})
       await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
-      setNotice('Cleared all saved Optic reports and account history.')
+      setNotice('Saved data erased.')
     } catch (e) {
       setErrorMsg(e?.message || String(e))
     }
@@ -1235,42 +2589,126 @@ function OpticHumanApp({ ctx }) {
 
   async function copyToClipboard(text, label) {
     try {
-      await navigator.clipboard.writeText(text)
+      const d = desktopBridge()
+      if (d && typeof d.writeClipboard === 'function') await d.writeClipboard(String(text))
+      else await navigator.clipboard.writeText(text)
       setNotice(`Copied ${label}.`)
     } catch {
       setErrorMsg(`Could not copy ${label}.`)
     }
   }
 
-  const queryErrorText = overviewQuery.isError
-    ? `Could not reach Optic backend: ${overviewQuery.error?.message || 'check Hermes Desktop'}`
-    : ''
-  const displayedError = errorMsg || queryErrorText
+  function chooseLens(id) {
+    setActiveLensId(id)
+    saveSetup({ lens: id })
+  }
+  function chooseRegion(id) {
+    setRegionTouched(true)
+    setRegion(id)
+    saveSetup({ region: id })
+  }
+  function toggleExternal(v) {
+    setRunExternal(v)
+    saveSetup({ runExternal: v })
+  }
+  function toggleHostLlm(v) {
+    setRunHostLlm(v)
+    saveSetup({ runHostLlm: v })
+  }
+  function setConsent(which, v) {
+    const a = which === 'age' ? v : age18
+    const f = which === 'self' ? v : firstParty
+    if (which === 'age') setAge18(v)
+    else setFirstParty(v)
+    saveSetup({ consented: Boolean(a && f) })
+  }
 
-  /* Build unified, human-readable action cards (prefer readout.fixFirst, supplement with non-safe evidenceCards) */
+  function openSetup() {
+    const rec = loadSetup()
+    setWizError('')
+    setWizStarted(false)
+    setWizStep(rec.done ? 0 : Math.min(Number(rec.step) || 0, RUN_STEP - 1))
+    setWizOpen(true)
+  }
+  function goSetupStep(n) {
+    setWizStep(n)
+    if (n < RUN_STEP) saveSetup({ step: n })
+  }
+  async function runFromSetup() {
+    setWizError('')
+    setWizStarted(true)
+    setWizStep(RUN_STEP)
+    saveSetup({ consented: true, lens: activeLensId, region, runExternal, runHostLlm, step: RUN_STEP - 1 })
+    const goal = setupGoal.trim()
+    if (goal) setSimSignalByLens(prev => ({ ...prev, [activeLensId]: goal }))
+    const err = await startAudit(goal ? { [activeLensId]: goal } : undefined)
+    if (err) setWizError(err)
+  }
+  function finishSetup() {
+    saveSetup({ done: true, step: 0, consented: true, lens: activeLensId, region, runExternal, runHostLlm })
+    setWizOpen(false)
+    setWizStarted(false)
+    setSubView('readout')
+  }
+  function quitSetup() {
+    saveSetup({ step: Math.min(wizStep, RUN_STEP - 1) })
+    setDialog(null)
+    setWizOpen(false)
+  }
+
+  const wizRunState = wizError
+    ? 'failed'
+    : !wizStarted
+      ? 'idle'
+      : jobState?.status === 'failed'
+        ? 'failed'
+        : jobState?.status === 'completed' && !activeJobId
+          ? 'done'
+          : 'running'
+
+  const queryErrorText = overviewQuery.isError ? overviewQuery.error?.message || 'Check that Hermes Desktop is running.' : ''
+
+  /* Fix list: prefer readout.fixFirst, then non-safe evidence cards. A card whose id
+     shares its stem with a fix item (ev-X / fix-X) repeats that fix, so it is folded in. */
   const ro = currentReport?.readout || {}
+  const stemOf = (id, prefix) => String(id || '').replace(prefix, '')
+  const cardByStem = {}
+  for (const card of currentReport?.evidenceCards || []) cardByStem[stemOf(card.id, /^ev-/)] = card
+  const fixStems = new Set()
   const rawFixItems = []
   const seenFixTitles = new Set()
+  /* Older reports can repeat an id (one git-history scan per repo used the same prefix).
+     Rows are keyed and marked done by id, so make each one unique. */
+  const seenFixIds = new Set()
+  const uniqueId = id => {
+    let out = id
+    for (let n = 2; seenFixIds.has(out); n++) out = `${id}~${n}`
+    seenFixIds.add(out)
+    return out
+  }
   for (const fx of ro.fixFirst || []) {
     const k = String(fx.title || '').trim().toLowerCase()
     if (!k || seenFixTitles.has(k)) continue
     seenFixTitles.add(k)
+    const stem = stemOf(fx.id, /^fix-/)
+    if (stem) fixStems.add(stem)
     rawFixItems.push({
-      id: fx.id || k,
+      id: uniqueId(fx.id || k),
       title: fx.title,
       why: fx.why || '',
       how: fx.fix || '',
-      platform: fx.platform || '',
+      platform: fx.platform || fx.where || (cardByStem[stem] && cardByStem[stem].platform) || '',
       priority: fx.priority || 'medium'
     })
   }
   for (const card of currentReport?.evidenceCards || []) {
     if (card.verdict === 'Keep / Safe') continue
+    if (fixStems.has(stemOf(card.id, /^ev-/))) continue
     const k = String(card.excerpt || '').trim().toLowerCase()
     if (!k || seenFixTitles.has(k)) continue
     seenFixTitles.add(k)
     rawFixItems.push({
-      id: card.id || k,
+      id: uniqueId(card.id || k),
       title: card.excerpt,
       why: card.inferenceNote || '',
       how: '',
@@ -1278,7 +2716,6 @@ function OpticHumanApp({ ctx }) {
       priority: card.verdict === 'Escalate to Licensed Professional' ? 'high' : 'medium'
     })
   }
-
   const activeFixItems = rawFixItems.filter(item => {
     const st = resolutions[findingKeyFor(item)]?.status
     return st !== 'fixed' && st !== 'ignored'
@@ -1287,1238 +2724,718 @@ function OpticHumanApp({ ctx }) {
     const st = resolutions[findingKeyFor(item)]?.status
     return st === 'fixed' || st === 'ignored'
   })
+  const selectedFix = activeFixItems.find(i => i.id === selectedFixId) || activeFixItems[0] || null
+  const canRun = Boolean(rest) && age18 && firstParty && !isRunning
 
-  function renderConsentControls() {
-    return jsxs('div', {
-      style: { display: 'flex', flexDirection: 'column', gap: 10 },
-      children: [
-        jsxs('div', {
-          style: { display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'center', justifyContent: 'space-between' },
-          children: [
-            jsxs('div', {
-              style: { display: 'flex', flexWrap: 'wrap', gap: 16 },
-              children: [
-                jsxs('label', {
-                  className: 'op-check',
-                  role: 'checkbox',
-                  tabIndex: 0,
-                  'aria-checked': age18,
-                  onClick: () => setAge18(v => !v),
-                  onKeyDown: e => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault()
-                      setAge18(v => !v)
-                    }
-                  },
-                  children: [
-                    jsx('span', { className: 'op-check-box', children: age18 ? '\u2713' : '' }),
-                    jsx('span', { children: 'I am 18+' })
-                  ]
-                }),
-                jsxs('label', {
-                  className: 'op-check',
-                  role: 'checkbox',
-                  tabIndex: 0,
-                  'aria-checked': firstParty,
-                  onClick: () => setFirstParty(v => !v),
-                  onKeyDown: e => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault()
-                      setFirstParty(v => !v)
-                    }
-                  },
-                  children: [
-                    jsx('span', { className: 'op-check-box', children: firstParty ? '\u2713' : '' }),
-                    jsx('span', { children: 'Checking myself only' })
-                  ]
-                }),
-                jsxs('label', {
-                  className: 'op-check',
-                  role: 'checkbox',
-                  tabIndex: 0,
-                  'aria-checked': runExternal,
-                  onClick: () => setRunExternal(v => !v),
-                  onKeyDown: e => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault()
-                      setRunExternal(v => !v)
-                    }
-                  },
-                  children: [
-                    jsx('span', { className: 'op-check-box', children: runExternal ? '\u2713' : '' }),
-                    jsx('span', { children: 'Check public web sources' })
-                  ]
-                })
-              ]
-            }),
-
-            jsxs('div', {
-              style: { display: 'flex', alignItems: 'center', gap: 6 },
-              children: [
-                jsx('span', { style: { fontSize: 12, color: 'var(--op-ink-muted)' }, children: 'Reader context:' }),
-                jsx('div', {
-                  className: 'op-pill-bar',
-                  children: [
-                    ['global', 'Global'],
-                    ['us', 'US'],
-                    ['india', 'India']
-                  ].map(([rId, rLabel]) =>
-                    jsx(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'op-pill-tab',
-                        style: { padding: '4px 10px', fontSize: 12 },
-                        'aria-selected': region === rId,
-                        onClick: () => {
-                          setRegionTouched(true)
-                          setRegion(rId)
-                        },
-                        children: rLabel
-                      },
-                      rId
-                    )
-                  )
-                })
-              ]
-            })
-          ]
-        }),
-        (!age18 || !firstParty) &&
-          jsx('div', {
-            style: { fontSize: 12, color: 'var(--op-rose-ink)', fontWeight: 600 },
-            children: 'Optic is strictly for adults (18+) checking their own footprint. Check both boxes above to run.'
-          })
-      ]
-    })
+  /* ── Pieces ── */
+  function renderRunning() {
+    return h(
+      Group,
+      { label: 'Checking…' },
+      h('div', { className: 'ox-now' }, h('span', { className: 'ox-dim' }, 'Now: '), latestTraceLine(jobState) || 'Starting…', h('span', { className: 'ox-caret', 'aria-hidden': true }, '_')),
+      h(Progress, { value: progress }),
+      h(PhaseList, { phaseStates: jobState?.phaseStates, runExternal })
+    )
   }
 
-  return jsxs('div', {
-    id: 'optic-human',
-    children: [
-      jsx('style', { children: OPTIC_HUMAN_CSS }),
+  function renderEmpty() {
+    return h(
+      Group,
+      { label: 'No readout yet' },
+      h(
+        'div',
+        { className: 'ox-empty' },
+        h(Crt, { size: 48, glyph: 'eye' }),
+        h(
+          'div',
+          { className: 'ox-stack' },
+          h('b', null, 'Run a check to see how you come across.'),
+          h(
+            'div',
+            { className: 'ox-row' },
+            h(Btn, { primary: true, disabled: !canRun, onClick: handleStartAudit }, runExternal ? 'Run check' : 'Run offline check'),
+            h(Btn, { onClick: openSetup }, 'Run Setup…')
+          ),
+          !age18 || !firstParty ? h('div', { className: 'ox-tip' }, 'Tick both consent boxes under Accounts & Privacy.') : null
+        )
+      )
+    )
+  }
 
-      jsxs('div', {
-        className: 'op-shell',
-        children: [
-          /* ── Minimal, Calm Top Bar ── */
-          jsxs('header', {
-            className: 'op-header',
-            children: [
-              jsxs('div', {
-                className: 'op-brand',
-                children: [
-                  jsx('span', { className: 'op-logo-mark', children: '\u25CE' }),
-                  jsxs('div', {
-                    children: [
-                      jsx('div', { style: { fontWeight: 700, fontSize: 16, letterSpacing: '-0.02em', lineHeight: 1.2 }, children: 'Optic' }),
-                      jsx('div', { style: { fontSize: 12, color: 'var(--op-ink-muted)' }, children: 'See how you come across online' })
-                    ]
-                  })
-                ]
-              }),
+  function renderReadout() {
+    if (overviewQuery.isLoading) return h('p', { className: 'ox-dim' }, 'Loading Optic…')
+    const top = [
+      queryErrorText
+        ? h(
+            'div',
+            { key: 'qerr', className: 'ox-tip ox-alert' },
+            h(MsgIcon, { kind: 'error', size: 16 }),
+            h('span', null, `Can’t reach the Optic backend: ${queryErrorText}`)
+          )
+        : null,
+      isRunning ? h('div', { key: 'run' }, renderRunning()) : null,
+      jobError && !isRunning
+        ? h('div', { key: 'jerr', className: 'ox-tip ox-alert' }, h(MsgIcon, { kind: 'error', size: 16 }), h('span', null, `The last check didn’t finish: ${jobError}`))
+        : null
+    ].filter(Boolean)
+    if (!currentReport) {
+      return h('div', { className: 'ox-stack' }, ...top, isRunning ? null : renderEmpty())
+    }
 
-              jsxs('div', {
-                style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-                children: [
-                  currentReport &&
-                    jsx('button', {
-                      type: 'button',
-                      className: 'op-btn',
-                      onClick: () => setSubView(subView === 'privacy' ? 'readout' : 'privacy'),
-                      children: subView === 'privacy' ? 'Back to Readout' : 'Accounts & Privacy'
-                    }),
-                  currentReport &&
-                    jsx('button', {
-                      type: 'button',
-                      className: 'op-btn op-btn-primary',
-                      disabled: isRunning || !age18 || !firstParty,
-                      onClick: handleStartAudit,
-                      children: isRunning
-                        ? `Checking (${jobState?.progress || 10}%)...`
-                        : runExternal
-                          ? 'Run fresh check'
-                          : 'Run offline check'
-                    })
-                ]
-              })
-            ]
-          }),
+    const drift = driftByLens[activeLensId]
+    const newList = (drift && drift.newFindings) || []
+    const resList = (drift && drift.resolvedFindings) || []
+    const reads = activeAudienceRead
+    const hasReads = reads && (reads.generous || reads.skeptical || reads.text)
 
-          /* ── Feedback Banners ── */
-          displayedError &&
-            jsx('div', {
-              style: {
-                padding: '12px 16px',
-                borderRadius: 12,
-                background: 'var(--op-rose-bg)',
-                border: '1px solid var(--op-rose-border)',
-                color: 'var(--op-rose-ink)',
-                fontSize: 13,
-                fontWeight: 500
-              },
-              children: displayedError
-            }),
-
-          notice &&
-            jsx('div', {
-              style: {
-                padding: '10px 16px',
-                borderRadius: 12,
-                background: 'var(--op-sage-bg)',
-                border: '1px solid var(--op-sage-border)',
-                color: 'var(--op-sage-ink)',
-                fontSize: 13,
-                fontWeight: 500
-              },
-              children: notice
-            }),
-
-          /* ── Calm Live Running Card ── */
-          isRunning &&
-            jsxs('div', {
-              className: 'op-card',
-              style: { display: 'grid', gap: 14 },
-              children: [
-                jsxs('div', {
-                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
-                  children: [
-                    jsx('strong', { style: { fontSize: 15 }, children: 'Reading how you come across...' }),
-                    jsx('span', {
-                      style: { fontSize: 12, fontFamily: 'var(--op-mono)', color: 'var(--op-ink-muted)' },
-                      children: `${jobState?.progress || 10}%`
-                    })
-                  ]
-                }),
-                jsx('div', {
-                  className: 'op-progress-track',
-                  children: jsx('div', {
-                    className: 'op-progress-fill',
-                    style: { width: `${Math.max(8, Number(jobState?.progress) || 10)}%` }
-                  })
-                }),
-                jsxs('div', {
-                  style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, fontSize: 12 },
-                  children: [
-                    jsxs('div', {
-                      className: 'op-card-subtle',
-                      children: [
-                        jsx('div', { style: { fontWeight: 700 }, children: '1. Private local read' }),
-                        jsx('div', { style: { color: 'var(--op-ink-muted)' }, children: 'Checks your resume & projects offline' })
-                      ]
-                    }),
-                    jsxs('div', {
-                      className: 'op-card-subtle',
-                      children: [
-                        jsx('div', { style: { fontWeight: 700 }, children: '2. Working copies erased' }),
-                        jsx('div', { style: { color: 'var(--op-ink-muted)' }, children: 'Encrypted temp data destroyed' })
-                      ]
-                    }),
-                    jsxs('div', {
-                      className: 'op-card-subtle',
-                      children: [
-                        jsx('div', { style: { fontWeight: 700 }, children: '3. Public profile check' }),
-                        jsx('div', {
-                          style: { color: 'var(--op-ink-muted)' },
-                          children: runExternal ? 'Reads your public profiles like an outsider' : 'Skipped (offline-only check)'
-                        })
-                      ]
-                    })
-                  ]
-                })
-              ]
-            }),
-
-          /* ══ STATE 1: FIRST-TIME WELCOME (Zero Overwhelm) ══ */
-          !currentReport &&
-            !isRunning &&
-            jsxs('div', {
-              className: 'op-card',
-              style: { padding: '32px 30px', display: 'grid', gap: 22 },
-              children: [
-                jsxs('div', {
-                  style: { maxWidth: 620, display: 'grid', gap: 8 },
-                  children: [
-                    jsx('h1', {
-                      style: { margin: 0, fontSize: 26, fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1.2 },
-                      children: 'Know how you\u2019re read \u2014 before someone else decides.'
-                    }),
-                    jsx('p', {
-                      style: { margin: 0, fontSize: 15, color: 'var(--op-ink-muted)' },
-                      children:
-                        'Everyone who looks you up pieces together a story from your public profiles and resume. Optic lets you read that story first, see the evidence behind every line, and fix what feels off.'
-                    })
-                  ]
-                }),
-
-                /* Who is looking? */
-                jsxs('div', {
-                  style: { display: 'grid', gap: 10 },
-                  children: [
-                    jsx('div', { style: { fontSize: 13, fontWeight: 600 }, children: 'Who are you preparing for?' }),
-                    jsx('div', {
-                      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 10 },
-                      children: LENS_TABS.map(t => {
-                        const selected = activeLensId === t.id
-                        return jsxs(
-                          'button',
-                          {
-                            type: 'button',
-                            onClick: () => setActiveLensId(t.id),
-                            style: {
-                              textAlign: 'left',
-                              padding: '14px 16px',
-                              borderRadius: 12,
-                              border: selected ? '2px solid var(--op-obsidian)' : '1px solid var(--op-border-strong)',
-                              background: selected ? '#FAF9F5' : 'var(--op-surface)',
-                              cursor: 'pointer',
-                              display: 'grid',
-                              gap: 4
-                            },
-                            children: [
-                              jsx('div', { style: { fontWeight: 700, fontSize: 14, color: 'var(--op-ink)' }, children: t.label }),
-                              jsx('div', { style: { fontSize: 12, color: 'var(--op-ink-muted)', lineHeight: 1.4 }, children: t.who })
-                            ]
-                          },
-                          t.id
-                        )
-                      })
-                    })
-                  ]
-                }),
-
-                /* Quiet privacy summary */
-                jsxs('div', {
-                  className: 'op-card-subtle',
-                  style: { fontSize: 13, color: 'var(--op-ink-muted)', display: 'flex', flexWrap: 'wrap', gap: 14 },
-                  children: [
-                    jsx('span', { children: '\u2022 Reads local resumes & repos offline' }),
-                    jsx('span', { children: '\u2022 Erases temporary copies before going online' }),
-                    jsx('span', { children: '\u2022 Never asks for passwords or reads private messages' })
-                  ]
-                }),
-
-                renderConsentControls(),
-
-                jsxs('div', {
-                  style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
-                  children: [
-                    jsx('button', {
-                      type: 'button',
-                      className: 'op-btn op-btn-primary',
-                      style: { fontSize: 15, padding: '11px 22px', borderRadius: 12 },
-                      disabled: !age18 || !firstParty,
-                      onClick: handleStartAudit,
-                      children: runExternal ? 'See how I come across' : 'Run offline check'
-                    }),
-                    jsx('button', {
-                      type: 'button',
-                      className: 'op-btn',
-                      onClick: () => setShowSetupOptions(v => !v),
-                      children: showSetupOptions ? 'Hide extra accounts' : 'Add extra handles or website (optional)'
-                    }),
-                    detectedHandles.length > 0 &&
-                      jsx('span', {
-                        style: { fontSize: 12, color: 'var(--op-ink-muted)' },
-                        children: `Found ${detectedHandles.length} account${detectedHandles.length === 1 ? '' : 's'} automatically`
-                      })
-                  ]
-                }),
-
-                showSetupOptions &&
-                  jsxs('div', {
-                    className: 'op-card-subtle',
-                    style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 },
-                    children: [
-                      jsx('input', {
-                        className: 'op-input',
-                        value: extraHandles,
-                        onChange: e => setExtraHandles(e.target.value),
-                        placeholder: 'Handles (e.g. github:you, reddit:you)'
-                      }),
-                      jsx('input', {
-                        className: 'op-input',
-                        value: extraWebsite,
-                        onChange: e => setExtraWebsite(e.target.value),
-                        placeholder: 'Personal website (e.g. https://you.dev)'
-                      }),
-                      jsx('input', {
-                        className: 'op-input',
-                        value: extraEmails,
-                        onChange: e => setExtraEmails(e.target.value),
-                        placeholder: 'Email to check on Gravatar (optional)'
-                      })
-                    ]
-                  })
-              ]
-            }),
-
-          /* ══ STATE 2: HUMAN-FIRST MIRROR READOUT ══ */
-          currentReport &&
-            jsxs('div', {
-              style: { display: 'flex', flexDirection: 'column', gap: 18 },
-              children: [
-                /* Reader Switcher + Sub-View Switcher */
-                jsxs('div', {
-                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
-                  children: [
-                    jsxs('div', {
-                      style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-                      children: [
-                        jsx('span', { style: { fontSize: 12, fontWeight: 600, color: 'var(--op-ink-muted)' }, children: 'Reader:' }),
-                        jsx('div', {
-                          className: 'op-pill-bar',
-                          children: LENS_TABS.map(t =>
-                            jsx(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'op-pill-tab',
-                                'aria-selected': activeLensId === t.id,
-                                onClick: () => setActiveLensId(t.id),
-                                children: t.label
-                              },
-                              t.id
-                            )
-                          )
-                        })
-                      ]
-                    }),
-
-                    jsx('div', {
-                      className: 'op-pill-bar',
-                      children: [
-                        ['readout', 'Readout'],
-                        ['simulator', 'Test a Draft'],
-                        ['map', 'Connection Map'],
-                        ['privacy', 'Accounts & Privacy']
-                      ].map(([vId, vLabel]) =>
-                        jsx(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'op-pill-tab',
-                            'aria-selected': subView === vId,
-                            onClick: () => setSubView(vId),
-                            children: vLabel
-                          },
-                          vId
-                        )
-                      )
-                    })
-                  ]
-                }),
-
-                /* ── SUBVIEW A: THE STORY READOUT (Default) ── */
-                subView === 'readout' &&
-                  jsxs('div', {
-                    style: { display: 'flex', flexDirection: 'column', gap: 18 },
-                    children: [
-                      /* Drift Strip (if anything changed since last run) */
-                      (() => {
-                        const drift = driftByLens[activeLensId]
-                        if (!drift) return null
-                        const newList = drift.newFindings || []
-                        const resList = drift.resolvedFindings || []
-                        if (!newList.length && !resList.length) return null
-                        return jsxs('div', {
-                          style: {
-                            padding: '10px 16px',
-                            borderRadius: 12,
-                            background: 'var(--op-sage-bg)',
-                            border: '1px solid var(--op-sage-border)',
-                            fontSize: 13,
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            gap: 12,
-                            alignItems: 'center'
-                          },
-                          children: [
-                            jsx('strong', { style: { color: 'var(--op-sage-ink)' }, children: 'Since your last check:' }),
-                            resList.length > 0 &&
-                              jsx('span', {
-                                style: { color: 'var(--op-sage-ink)', fontWeight: 600 },
-                                children: `\u2713 ${resList.length} item${resList.length === 1 ? '' : 's'} resolved`
-                              }),
-                            newList.length > 0 &&
-                              jsx('span', {
-                                style: { color: 'var(--op-amber-ink)', fontWeight: 600 },
-                                children: `${newList.length} new item${newList.length === 1 ? '' : 's'} spotted`
-                              })
-                          ]
-                        })
-                      })(),
-
-                      /* Hero Takeaway Card ("A mirror, not a score") */
-                      jsxs('div', {
-                        className: 'op-card',
-                        style: { display: 'grid', gap: 18 },
-                        children: [
-                          jsxs('div', {
-                            style: { display: 'grid', gap: 6 },
-                            children: [
-                              jsxs('div', {
-                                style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-                                children: [
-                                  jsx('span', {
-                                    className: 'op-badge op-badge-neutral',
-                                    children: `${activeLensMeta.who} \u00B7 ${currentReport.phase === 'local' ? 'Offline check' : 'Local + public web'}`
-                                  }),
-                                  ro.knownFor && ro.knownFor.length > 0 &&
-                                    jsx('span', {
-                                      style: { fontSize: 12, color: 'var(--op-ink-muted)' },
-                                      children: `Comes across strongest in: ${ro.knownFor.slice(0, 4).join(', ')}`
-                                    })
-                                ]
-                              }),
-                              jsx('h2', {
-                                style: { margin: '4px 0 0', fontSize: 22, fontWeight: 700, letterSpacing: '-0.025em', lineHeight: 1.3 },
-                                children: currentReport.inferredSummary
-                              })
-                            ]
-                          }),
-
-                          /* How you want to come across */
-                          jsxs('div', {
-                            className: 'op-card-subtle',
-                            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
-                            children: [
-                              jsxs('div', {
-                                style: { fontSize: 13 },
-                                children: [
-                                  jsx('span', { style: { color: 'var(--op-ink-muted)' }, children: 'Your goal: ' }),
-                                  jsx('strong', { children: currentReport.intendedSignal })
-                                ]
-                              }),
-                              jsx('button', {
-                                type: 'button',
-                                className: 'op-btn op-btn-sm',
-                                onClick: () => setSubView('simulator'),
-                                children: 'Change goal or test a bio draft'
-                              })
-                            ]
-                          }),
-
-                          /* First-Impression Gut Reads (Generous vs Skeptical) */
-                          activeAudienceRead &&
-                            (activeAudienceRead.generous || activeAudienceRead.skeptical || activeAudienceRead.text) &&
-                            jsxs('div', {
-                              style: { display: 'grid', gap: 10 },
-                              children: [
-                                jsx('div', {
-                                  style: { fontSize: 12, fontWeight: 600, color: 'var(--op-ink-muted)' },
-                                  children: activeLensMeta.readHeading
-                                }),
-                                activeAudienceRead.generous || activeAudienceRead.skeptical
-                                  ? jsxs('div', {
-                                      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 },
-                                      children: [
-                                        activeAudienceRead.generous &&
-                                          jsxs('div', {
-                                            style: {
-                                              padding: 16,
-                                              borderRadius: 12,
-                                              background: 'var(--op-sage-bg)',
-                                              border: '1px solid var(--op-sage-border)',
-                                              display: 'grid',
-                                              gap: 6
-                                            },
-                                            children: [
-                                              jsx('div', {
-                                                style: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--op-sage-ink)' },
-                                                children: 'On a generous read'
-                                              }),
-                                              jsx('div', { style: { fontSize: 13.5, color: 'var(--op-ink)' }, children: activeAudienceRead.generous })
-                                            ]
-                                          }),
-                                        activeAudienceRead.skeptical &&
-                                          jsxs('div', {
-                                            style: {
-                                              padding: 16,
-                                              borderRadius: 12,
-                                              background: 'var(--op-amber-bg)',
-                                              border: '1px solid var(--op-amber-border)',
-                                              display: 'grid',
-                                              gap: 6
-                                            },
-                                            children: [
-                                              jsx('div', {
-                                                style: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--op-amber-ink)' },
-                                                children: 'On a rushed or skeptical read'
-                                              }),
-                                              jsx('div', { style: { fontSize: 13.5, color: 'var(--op-ink)' }, children: activeAudienceRead.skeptical })
-                                            ]
-                                          })
-                                      ]
-                                    })
-                                  : jsx('div', {
-                                      className: 'op-card-subtle',
-                                      style: { fontSize: 13.5 },
-                                      children: activeAudienceRead.text
-                                    })
-                              ]
-                            })
-                        ]
-                      }),
-
-                      /* Are these you? (Friendly inline prompt when matching usernames appear) */
-                      possibleProfiles.length > 0 &&
-                        jsxs('div', {
-                          className: 'op-card',
-                          style: { display: 'grid', gap: 12 },
-                          children: [
-                            jsxs('div', {
-                              children: [
-                                jsx('div', { style: { fontWeight: 700, fontSize: 15 }, children: 'Are any of these accounts yours?' }),
-                                jsx('div', {
-                                  style: { fontSize: 13, color: 'var(--op-ink-muted)' },
-                                  children: 'They share a username with you. Optic never includes an account unless you confirm it.'
-                                })
-                              ]
-                            }),
-                            jsx('div', {
-                              style: { display: 'grid', gap: 8 },
-                              children: possibleProfiles.slice(0, 6).map((p, idx) => {
-                                const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
-                                const ans = answered[key]
-                                return jsxs(
-                                  'div',
-                                  {
-                                    className: 'op-card-subtle',
-                                    style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: '10px 14px' },
-                                    children: [
-                                      jsxs('div', {
-                                        style: { fontSize: 13 },
-                                        children: [
-                                          jsx('strong', { children: `${p.platform} ${p.target}` }),
-                                          p.url &&
-                                            jsx('a', {
-                                              href: p.url,
-                                              target: '_blank',
-                                              rel: 'noopener noreferrer',
-                                              style: { marginLeft: 8, color: 'var(--op-ink-muted)', fontSize: 12 },
-                                              children: 'View profile \u2197'
-                                            })
-                                        ]
-                                      }),
-                                      ans
-                                        ? jsx('span', {
-                                            className: 'op-badge op-badge-sage',
-                                            children: ans === 'yes' ? 'Confirmed yours' : 'Skipped'
-                                          })
-                                        : jsxs('div', {
-                                            style: { display: 'flex', gap: 6 },
-                                            children: [
-                                              jsx('button', {
-                                                type: 'button',
-                                                className: 'op-btn op-btn-sm',
-                                                onClick: () => answerProfile(p.platform, p.target, true),
-                                                children: 'Yes, mine'
-                                              }),
-                                              jsx('button', {
-                                                type: 'button',
-                                                className: 'op-btn op-btn-sm',
-                                                onClick: () => answerProfile(p.platform, p.target, false),
-                                                children: 'Not me'
-                                              })
-                                            ]
-                                          })
-                                    ]
-                                  },
-                                  `${p.platform}-${p.target}-${idx}`
-                                )
-                              })
-                            })
-                          ]
-                        }),
-
-                      /* ── WHAT TO FIX FIRST (Human Action Cards, zero spreadsheet tables!) ── */
-                      jsxs('div', {
-                        style: { display: 'grid', gap: 10 },
-                        children: [
-                          jsx('h3', {
-                            className: 'op-section-title',
-                            children:
-                              activeFixItems.length > 0
-                                ? `What to fix first (${activeFixItems.length})`
-                                : 'What to fix first'
-                          }),
-
-                          activeFixItems.length === 0
-                            ? jsx('div', {
-                                className: 'op-card',
-                                style: { color: 'var(--op-sage-ink)', background: 'var(--op-sage-bg)', borderColor: 'var(--op-sage-border)', fontWeight: 500 },
-                                children: completedFixItems.length
-                                  ? `All ${completedFixItems.length} item${completedFixItems.length === 1 ? '' : 's'} handled. Run a fresh check anytime to verify your updates.`
-                                  : 'Nothing urgent stood out in the places Optic checked.'
-                              })
-                            : activeFixItems.map(item =>
-                                jsxs(
-                                  'div',
-                                  {
-                                    className: 'op-card',
-                                    style: { display: 'grid', gap: 10, padding: '18px 20px' },
-                                    children: [
-                                      jsxs('div', {
-                                        style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-                                        children: [
-                                          jsx('span', {
-                                            className: `op-badge ${item.priority === 'high' ? 'op-badge-rose' : 'op-badge-amber'}`,
-                                            children: item.priority === 'high' ? 'Fix first' : 'Worth a look'
-                                          }),
-                                          item.platform &&
-                                            jsx('span', {
-                                              style: { fontSize: 12, color: 'var(--op-ink-muted)', fontWeight: 500 },
-                                              children: item.platform
-                                            })
-                                        ]
-                                      }),
-                                      jsx('div', { style: { fontWeight: 700, fontSize: 15.5 }, children: item.title }),
-                                      item.why &&
-                                        jsx('div', { style: { fontSize: 13.5, color: 'var(--op-ink-muted)' }, children: item.why }),
-                                      item.how &&
-                                        jsxs('div', {
-                                          style: { fontSize: 13, color: 'var(--op-ink)', background: '#FAF9F6', padding: '9px 12px', borderRadius: 9, border: '1px solid var(--op-border)' },
-                                          children: [jsx('strong', { children: 'Next step: ' }), item.how]
-                                        }),
-                                      jsxs('div', {
-                                        style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 },
-                                        children: [
-                                          jsx('button', {
-                                            type: 'button',
-                                            className: 'op-btn op-btn-primary op-btn-sm',
-                                            onClick: () => handleDispatchFindingToHermes(item, item.platform),
-                                            children: 'Fix with Hermes'
-                                          }),
-                                          jsx('button', {
-                                            type: 'button',
-                                            className: 'op-btn op-btn-sage op-btn-sm',
-                                            onClick: () => handleSetResolution(item, 'fixed'),
-                                            children: '\u2713 Mark done'
-                                          }),
-                                          jsx('button', {
-                                            type: 'button',
-                                            className: 'op-btn op-btn-sm',
-                                            style: { color: 'var(--op-ink-muted)' },
-                                            onClick: () => handleSetResolution(item, 'ignored'),
-                                            children: 'Dismiss'
-                                          })
-                                        ]
-                                      })
-                                    ]
-                                  },
-                                  item.id
-                                )
-                              ),
-
-                          completedFixItems.length > 0 &&
-                            jsxs('div', {
-                              children: [
-                                jsx('button', {
-                                  type: 'button',
-                                  className: 'op-btn op-btn-sm',
-                                  onClick: () => setShowResolved(v => !v),
-                                  children: showResolved
-                                    ? `Hide completed (${completedFixItems.length})`
-                                    : `Show completed or dismissed (${completedFixItems.length})`
-                                }),
-                                showResolved &&
-                                  jsx('div', {
-                                    className: 'op-card-subtle',
-                                    style: { marginTop: 8, display: 'grid', gap: 6 },
-                                    children: completedFixItems.map(item =>
-                                      jsxs(
-                                        'div',
-                                        {
-                                          style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 13 },
-                                          children: [
-                                            jsx('span', { style: { color: 'var(--op-ink-muted)', textDecoration: 'line-through' }, children: item.title }),
-                                            jsx('button', {
-                                              type: 'button',
-                                              className: 'op-btn op-btn-sm',
-                                              onClick: () => handleSetResolution(item, 'open'),
-                                              children: 'Undo'
-                                            })
-                                          ]
-                                        },
-                                        item.id
-                                      )
-                                    )
-                                  })
-                              ]
-                            })
-                        ]
-                      }),
-
-                      /* ── TWO-COLUMN ENCOURAGEMENT: What's Working + Ways to Strengthen ── */
-                      ((ro.working || []).length > 0 || (currentReport.signalUpgrades || []).length > 0) &&
-                        jsxs('div', {
-                          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 14 },
-                          children: [
-                            (ro.working || []).length > 0 &&
-                              jsxs('div', {
-                                className: 'op-card',
-                                style: { display: 'grid', gap: 10, alignContent: 'start' },
-                                children: [
-                                  jsx('div', { style: { fontWeight: 700, fontSize: 15, color: 'var(--op-sage-ink)' }, children: 'Already working in your favor' }),
-                                  ...ro.working.map((w, i) =>
-                                    jsxs(
-                                      'div',
-                                      {
-                                        style: { display: 'flex', gap: 8, fontSize: 13.5 },
-                                        children: [
-                                          jsx('span', { style: { color: 'var(--op-sage-ink)', fontWeight: 700 }, children: '\u2713' }),
-                                          jsx('span', { children: w })
-                                        ]
-                                      },
-                                      i
-                                    )
-                                  )
-                                ]
-                              }),
-
-                            (currentReport.signalUpgrades || []).length > 0 &&
-                              jsxs('div', {
-                                className: 'op-card',
-                                style: { display: 'grid', gap: 12, alignContent: 'start' },
-                                children: [
-                                  jsx('div', { style: { fontWeight: 700, fontSize: 15 }, children: 'Easy ways to strengthen your story' }),
-                                  ...(currentReport.signalUpgrades || []).map(item =>
-                                    jsxs(
-                                      'div',
-                                      {
-                                        style: { display: 'grid', gap: 4 },
-                                        children: [
-                                          jsx('div', { style: { fontWeight: 600, fontSize: 13.5 }, children: item.title }),
-                                          jsx('div', { style: { fontSize: 13, color: 'var(--op-ink-muted)' }, children: item.rationale }),
-                                          item.suggestedRewrite &&
-                                            jsxs('div', {
-                                              className: 'op-card-subtle',
-                                              style: { marginTop: 4, fontSize: 12.5, display: 'grid', gap: 6 },
-                                              children: [
-                                                jsx('div', { children: item.suggestedRewrite }),
-                                                jsx('div', {
-                                                  children: jsx('button', {
-                                                    type: 'button',
-                                                    className: 'op-btn op-btn-sm',
-                                                    onClick: () => copyToClipboard(item.suggestedRewrite, 'draft wording'),
-                                                    children: 'Copy wording'
-                                                  })
-                                                })
-                                              ]
-                                            })
-                                        ]
-                                      },
-                                      item.id
-                                    )
-                                  )
-                                ]
-                              })
-                          ]
-                        }),
-
-                      /* What a stranger can chain together (when relevant) */
-                      (ro.connectable || []).length > 0 &&
-                        jsxs('div', {
-                          className: 'op-card',
-                          style: { display: 'grid', gap: 8 },
-                          children: [
-                            jsx('div', { style: { fontWeight: 700, fontSize: 15 }, children: 'How someone could connect the dots' }),
-                            ...(ro.connectable || []).map((c, i) =>
-                              jsx(
-                                'div',
-                                {
-                                  className: 'op-card-subtle',
-                                  style: { fontSize: 13, padding: '10px 14px' },
-                                  children: (c.steps || []).join('  \u2192  ')
-                                },
-                                i
-                              )
-                            )
-                          ]
-                        }),
-
-                      /* Visa 5-year account checklist (Visa lens only) */
-                      (ro.accountsToList || []).length > 0 &&
-                        jsxs('div', {
-                          className: 'op-card',
-                          style: { display: 'grid', gap: 10 },
-                          children: [
-                            jsxs('div', {
-                              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-                              children: [
-                                jsx('div', { style: { fontWeight: 700, fontSize: 15 }, children: 'Accounts Optic found for your 5-year checklist' }),
-                                jsx('button', {
-                                  type: 'button',
-                                  className: 'op-btn op-btn-sm',
-                                  onClick: () =>
-                                    copyToClipboard(
-                                      ro.accountsToList.map(a => `${a.platform}: ${a.handle}`).join('\n'),
-                                      'account list'
-                                    ),
-                                  children: 'Copy list'
-                                })
-                              ]
-                            }),
-                            jsx('div', {
-                              style: { display: 'flex', flexWrap: 'wrap', gap: 8 },
-                              children: ro.accountsToList.map((a, i) =>
-                                jsx(
-                                  'span',
-                                  { className: 'op-badge op-badge-neutral', style: { fontSize: 12.5, padding: '5px 11px' }, children: `${a.platform}: ${a.handle}` },
-                                  i
-                                )
-                              )
-                            }),
-                            jsx('div', {
-                              style: { fontSize: 12, color: 'var(--op-ink-muted)' },
-                              children: 'Forms like DS-160 ask for every social handle used in the past 5 years. Double-check this list is complete (informational only, not legal advice).'
-                            })
-                          ]
-                        }),
-
-                      /* Secret / Data-Broker Opt-Out Actions */
-                      ro.remediation &&
-                        jsx(PrivacyOptOutPanel, {
-                          remediation: ro.remediation,
-                          lens: activeLensId,
-                          onDispatchPrompt: (t, p) => dispatchHermesSession(t, p).catch(e => setErrorMsg(e?.message || String(e))),
-                          onCopy: copyToClipboard
-                        }),
-
-                      /* Quiet Bottom Actions */
-                      jsxs('div', {
-                        style: { display: 'flex', flexWrap: 'wrap', gap: 10, paddingTop: 4 },
-                        children: [
-                          jsx('button', {
-                            type: 'button',
-                            className: 'op-btn op-btn-primary',
-                            onClick: () => openRepairChatInHermes(currentReport).catch(e => setErrorMsg(e?.message || String(e))),
-                            children: 'Work through fixes in Hermes Chat'
-                          }),
-                          currentMarkdown &&
-                            jsx('button', {
-                              type: 'button',
-                              className: 'op-btn',
-                              onClick: () => copyToClipboard(currentMarkdown, 'readout'),
-                              children: 'Copy readout as text'
-                            })
-                        ]
-                      })
-                    ]
-                  }),
-
-                /* ── SUBVIEW B: WHAT-IF SIGNAL SIMULATOR (Test a Draft) ── */
-                subView === 'simulator' &&
-                  (() => {
-                    const simVal =
-                      simSignalByLens[activeLensId] !== undefined
-                        ? simSignalByLens[activeLensId]
-                        : currentReport.intendedSignal || ''
-                    const draftVal = simDraftByLens[activeLensId] || ''
-                    const simRes = simResultByLens[activeLensId] || null
-                    return jsxs('div', {
-                      className: 'op-card',
-                      style: { display: 'grid', gap: 16 },
-                      children: [
-                        jsxs('div', {
-                          children: [
-                            jsx('div', { style: { fontWeight: 700, fontSize: 17 }, children: 'What-If Signal Simulator' }),
-                            jsx('div', {
-                              style: { fontSize: 13.5, color: 'var(--op-ink-muted)' },
-                              children:
-                                'Test a new headline, bio, or project blurb privately here to see how your readout shifts before you change your real profiles.'
-                            })
-                          ]
-                        }),
-
-                        jsxs('div', {
-                          style: { display: 'grid', gap: 6 },
-                          children: [
-                            jsx('label', { style: { fontSize: 13, fontWeight: 600 }, children: 'How do you want to come across?' }),
-                            jsx('input', {
-                              className: 'op-input',
-                              value: simVal,
-                              onChange: e => setSimSignalByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
-                              placeholder: 'e.g. Senior product engineer who ships fast, reliable web apps'
-                            })
-                          ]
-                        }),
-
-                        jsxs('div', {
-                          style: { display: 'grid', gap: 6 },
-                          children: [
-                            jsx('label', {
-                              style: { fontSize: 13, fontWeight: 600 },
-                              children: 'Draft bio, headline, or updated project summary to test:'
-                            }),
-                            jsx('textarea', {
-                              className: 'op-input',
-                              rows: 4,
-                              style: { resize: 'vertical' },
-                              value: draftVal,
-                              onChange: e => setSimDraftByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
-                              placeholder: 'Paste a new LinkedIn headline, GitHub bio, or project README summary...'
-                            })
-                          ]
-                        }),
-
-                        jsxs('div', {
-                          style: { display: 'flex', flexWrap: 'wrap', gap: 10 },
-                          children: [
-                            jsx('button', {
-                              type: 'button',
-                              className: 'op-btn op-btn-primary',
-                              disabled: simRunning,
-                              onClick: handleRunSimulation,
-                              children: simRunning ? 'Previewing...' : 'Preview how this reads'
-                            }),
-                            draftVal.trim() &&
-                              jsx('button', {
-                                type: 'button',
-                                className: 'op-btn',
-                                onClick: () =>
-                                  dispatchHermesSession(
-                                    `Optic · Polish ${activeLensMeta.label} Bio`,
-                                    `Help me refine and apply this draft across my profiles:\n\nGoal: ${simVal}\nDraft:\n${draftVal}`
-                                  ).catch(e => setErrorMsg(e?.message || String(e))),
-                                children: 'Polish & apply with Hermes'
-                              })
-                          ]
-                        }),
-
-                        simRes?.simulatedReport &&
-                          jsxs('div', {
-                            className: 'op-card-subtle',
-                            style: { display: 'grid', gap: 10, padding: 18 },
-                            children: [
-                              jsx('div', {
-                                style: { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--op-sage-ink)' },
-                                children: 'Preview with your draft & completed fixes'
-                              }),
-                              jsx('div', {
-                                style: { fontSize: 17, fontWeight: 700 },
-                                children: simRes.simulatedReport.inferredSummary
-                              }),
-                              simRes.audienceRead &&
-                                (simRes.audienceRead.generous || simRes.audienceRead.skeptical) &&
-                                jsxs('div', {
-                                  style: { display: 'grid', gap: 6, fontSize: 13.5 },
-                                  children: [
-                                    simRes.audienceRead.generous &&
-                                      jsxs('div', { children: [jsx('strong', { children: 'Generous read: ' }), simRes.audienceRead.generous] }),
-                                    simRes.audienceRead.skeptical &&
-                                      jsxs('div', { children: [jsx('strong', { children: 'Skeptical read: ' }), simRes.audienceRead.skeptical] })
-                                  ]
-                                })
-                            ]
-                          })
-                      ]
-                    })
-                  })(),
-
-                /* ── SUBVIEW C: CONNECTION MAP ── */
-                subView === 'map' &&
-                  (currentReport.footprintSketch && (currentReport.footprintSketch.nodes || []).length > 0
-                    ? jsx(FootprintMap, {
-                        sketch: currentReport.footprintSketch,
-                        onDispatchPrompt: (t, p) => dispatchHermesSession(t, p).catch(e => setErrorMsg(e?.message || String(e)))
-                      })
-                    : jsx('div', {
-                        className: 'op-card',
-                        children: 'Run a check to see how your accounts, projects, and findings connect.'
-                      })),
-
-                /* ── SUBVIEW D: ACCOUNTS, FOLDERS & PRIVACY ── */
-                subView === 'privacy' &&
-                  jsxs('div', {
-                    style: { display: 'grid', gap: 16 },
-                    children: [
-                      /* Check Settings */
-                      jsxs('div', {
-                        className: 'op-card',
-                        style: { display: 'grid', gap: 14 },
-                        children: [
-                          jsx('div', { style: { fontWeight: 700, fontSize: 16 }, children: 'Check settings' }),
-                          renderConsentControls(),
-                          jsxs('div', {
-                            style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 },
-                            children: [
-                              jsx('input', {
-                                className: 'op-input',
-                                value: extraHandles,
-                                onChange: e => setExtraHandles(e.target.value),
-                                placeholder: 'Extra handles (e.g. github:you, reddit:you)'
-                              }),
-                              jsx('input', {
-                                className: 'op-input',
-                                value: extraWebsite,
-                                onChange: e => setExtraWebsite(e.target.value),
-                                placeholder: 'Personal website (e.g. https://you.dev)'
-                              }),
-                              jsx('input', {
-                                className: 'op-input',
-                                value: extraEmails,
-                                onChange: e => setExtraEmails(e.target.value),
-                                placeholder: 'Email to check on Gravatar (optional)'
-                              })
-                            ]
-                          }),
-                          extraEmails.trim() &&
-                            jsxs('label', {
-                              className: 'op-check',
-                              role: 'checkbox',
-                              tabIndex: 0,
-                              'aria-checked': checkBreaches,
-                              onClick: () => setCheckBreaches(v => !v),
-                              children: [
-                                jsx('span', { className: 'op-check-box', children: checkBreaches ? '\u2713' : '' }),
-                                jsx('span', { children: 'Also check public breach lists for this email (XposedOrNot)' })
-                              ]
-                            })
-                        ]
-                      }),
-
-                      /* Privacy Receipt & Checked Accounts */
-                      jsxs('div', {
-                        className: 'op-card',
-                        style: { display: 'grid', gap: 12 },
-                        children: [
-                          jsx('div', { style: { fontWeight: 700, fontSize: 16 }, children: 'Privacy guarantee & accounts checked' }),
-                          purgeReceipt &&
-                            jsx('div', {
-                              style: {
-                                padding: '12px 14px',
-                                borderRadius: 10,
-                                background: 'var(--op-sage-bg)',
-                                border: '1px solid var(--op-sage-border)',
-                                color: 'var(--op-sage-ink)',
-                                fontSize: 13
-                              },
-                              children:
-                                'Verified local cleanup: temporary working copies of your local files were encrypted and their one-time key was destroyed before checking public websites. Your own files were never modified.'
-                            }),
-                          jsxs('div', {
-                            style: { fontSize: 13, display: 'grid', gap: 6 },
-                            children: [
-                              jsxs('div', {
-                                children: [
-                                  jsx('strong', { children: 'Confirmed accounts: ' }),
-                                  detectedHandles.length
-                                    ? detectedHandles.map(h => `${h.platform} @${h.handle}`).join(' \u00B7 ')
-                                    : 'None confirmed yet'
-                                ]
-                              }),
-                              jsxs('div', {
-                                children: [
-                                  jsx('strong', { children: 'Websites: ' }),
-                                  detectedWebsites.length ? detectedWebsites.join(' \u00B7 ') : 'None added'
-                                ]
-                              }),
-                              coverage &&
-                                jsx('div', {
-                                  style: { color: 'var(--op-ink-muted)' },
-                                  children: `Last public check: ${coverage.ok} source(s) answered, ${coverage.notFound} not found, ${coverage.unavailable} unavailable.`
-                                })
-                            ]
-                          })
-                        ]
-                      }),
-
-                      /* Local Folders */
-                      jsxs('div', {
-                        className: 'op-card',
-                        style: { display: 'grid', gap: 12 },
-                        children: [
-                          jsxs('div', {
-                            children: [
-                              jsx('div', { style: { fontWeight: 700, fontSize: 16 }, children: 'Folders Optic reads offline' }),
-                              jsx('div', {
-                                style: { fontSize: 13, color: 'var(--op-ink-muted)' },
-                                children: 'Drop a resume, LinkedIn export, or social archive ZIP into one of these folders — or add another folder below.'
-                              })
-                            ]
-                          }),
-                          jsx('div', {
-                            style: { display: 'grid', gap: 6 },
-                            children: (scope?.allowedRoots || []).map(r =>
-                              jsxs(
-                                'div',
-                                {
-                                  className: 'op-card-subtle',
-                                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 14px', fontSize: 13 },
-                                  children: [
-                                    jsxs('div', {
-                                      children: [
-                                        jsx('strong', { children: r.label }),
-                                        jsx('span', { style: { marginLeft: 10, fontFamily: 'var(--op-mono)', fontSize: 12, color: 'var(--op-ink-muted)' }, children: r.path })
-                                      ]
-                                    }),
-                                    extraScopeSet.has(r.path) &&
-                                      jsx('button', {
-                                        type: 'button',
-                                        className: 'op-btn op-btn-sm',
-                                        onClick: () => handleRemoveScopeFolder(r.path),
-                                        children: 'Remove'
-                                      })
-                                  ]
-                                },
-                                r.path
-                              )
-                            )
-                          }),
-                          jsxs('div', {
-                            style: { display: 'flex', gap: 8 },
-                            children: [
-                              jsx('input', {
-                                className: 'op-input',
-                                value: newScopePath,
-                                onChange: e => setNewScopePath(e.target.value),
-                                onKeyDown: e => {
-                                  if (e.key === 'Enter') handleAddScopeFolder()
-                                },
-                                placeholder: 'Add folder path (e.g. ~/Documents/Career)'
-                              }),
-                              jsx('button', {
-                                type: 'button',
-                                className: 'op-btn',
-                                style: { whiteSpace: 'nowrap' },
-                                onClick: handleAddScopeFolder,
-                                children: 'Add folder'
-                              })
-                            ]
-                          })
-                        ]
-                      }),
-
-                      /* Start Fresh / Delete Saved Data */
-                      jsxs('div', {
-                        className: 'op-card',
-                        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
-                        children: [
-                          jsxs('div', {
-                            children: [
-                              jsx('div', { style: { fontWeight: 700, fontSize: 15 }, children: 'Delete saved Optic data' }),
-                              jsx('div', { style: { fontSize: 13, color: 'var(--op-ink-muted)' }, children: 'Erases saved readouts, remembered accounts, and completed-item history from this computer.' })
-                            ]
-                          }),
-                          jsx('button', {
-                            type: 'button',
-                            className: confirmClear ? 'op-btn op-btn-danger' : 'op-btn',
-                            disabled: isRunning,
-                            onClick: handleWipe,
-                            children: confirmClear ? 'Click again to erase everything' : 'Erase saved data'
-                          })
-                        ]
-                      })
-                    ]
-                  })
-              ]
-            })
-        ]
-      })
+    const fixColumns = [
+      {
+        key: 'pri',
+        label: 'Priority',
+        width: 92,
+        render: r =>
+          h(
+            'span',
+            { className: 'ox-cell-lead' },
+            h('i', { className: `ox-led ${r.item.priority === 'high' ? 'is-high' : 'is-med'}` }),
+            r.item.priority === 'high' ? 'Fix first' : 'Worth a look'
+          )
+      },
+      { key: 'title', label: 'Item', render: r => r.item.title, title: r => r.item.title },
+      { key: 'where', label: 'Where', width: 118, render: r => r.item.platform || '—', title: r => r.item.platform }
     ]
-  })
+
+    return h(
+      'div',
+      { className: 'ox-stack', style: { gap: 8 } },
+      ...top,
+      newList.length || resList.length
+        ? h(
+            'div',
+            { className: 'ox-tip' },
+            h('b', null, 'Since your last check: '),
+            [resList.length ? `✓ ${plural(resList.length, 'item')} resolved` : '', newList.length ? `${plural(newList.length, 'new item')} spotted` : '']
+              .filter(Boolean)
+              .join(' · ')
+          )
+        : null,
+      h(
+        'div',
+        { className: 'ox-cols' },
+        h(
+          'div',
+          { className: 'ox-col' },
+          h(
+            Group,
+            { label: `Summary — ${activeLensMeta.who}` },
+            h(
+              'div',
+              { className: 'ox-meta' },
+              h('span', { className: 'ox-chip' }, currentReport.phase === 'local' ? 'Offline only' : 'Offline + public web'),
+              ro.knownFor && ro.knownFor.length ? h('span', { className: 'ox-dim' }, `Comes across strongest in: ${ro.knownFor.slice(0, 4).join(', ')}`) : null
+            ),
+            h('p', { className: 'ox-headline' }, currentReport.inferredSummary),
+            h(
+              'div',
+              { className: 'ox-goal' },
+              h('span', { className: 'ox-dim' }, 'Your goal:'),
+              h('span', null, currentReport.intendedSignal || '—'),
+              h(Btn, { small: true, onClick: () => setSubView('simulator') }, 'Change…')
+            )
+          ),
+          h(
+            Group,
+            {
+              label: activeFixItems.length ? `What to fix first (${activeFixItems.length})` : 'What to fix first',
+              right: completedFixItems.length
+                ? h(Btn, { small: true, onClick: () => setShowResolved(v => !v) }, showResolved ? 'Hide completed' : `Completed (${completedFixItems.length})`)
+                : null
+            },
+            activeFixItems.length === 0
+              ? h(
+                  'div',
+                  { className: 'ox-tip' },
+                  completedFixItems.length
+                    ? `All ${plural(completedFixItems.length, 'item')} done.`
+                    : 'Nothing urgent.'
+                )
+              : null,
+            activeFixItems.length > 0
+              ? h(ListView, {
+                  label: 'Things to fix',
+                  maxHeight: 168,
+                  columns: fixColumns,
+                  rows: activeFixItems.map(item => ({ key: item.id, item })),
+                  selectedKey: selectedFix ? selectedFix.id : null,
+                  onSelect: setSelectedFixId
+                })
+              : null,
+            selectedFix
+              ? h(
+                  'div',
+                  { className: 'ox-details', 'aria-live': 'polite' },
+                  h('div', { className: 'ox-details-title' }, selectedFix.title),
+                  selectedFix.why ? h('p', null, selectedFix.why) : null,
+                  selectedFix.how ? h('p', null, h('b', null, 'Next step: '), selectedFix.how) : null,
+                  h(
+                    'div',
+                    { className: 'ox-row' },
+                    h(Btn, { small: true, primary: true, onClick: () => handleDispatchFindingToHermes(selectedFix, selectedFix.platform) }, 'Fix with Hermes'),
+                    h(Btn, { small: true, onClick: () => handleSetResolution(selectedFix, 'fixed') }, '✓ Mark done'),
+                    h(Btn, { small: true, onClick: () => handleSetResolution(selectedFix, 'ignored') }, 'Dismiss')
+                  )
+                )
+              : null,
+            showResolved && completedFixItems.length > 0
+              ? h(ListView, {
+                  label: 'Completed or dismissed',
+                  maxHeight: 120,
+                  columns: [
+                    { key: 'title', label: 'Completed or dismissed', render: r => r.item.title, title: r => r.item.title },
+                    { key: 'act', label: '', width: 62, render: r => h(Btn, { small: true, onClick: () => handleSetResolution(r.item, 'open') }, 'Undo') }
+                  ],
+                  rows: completedFixItems.map(item => ({ key: item.id, item }))
+                })
+              : null
+          ),
+          h(
+            'div',
+            { className: 'ox-row' },
+            h(Btn, { primary: true, onClick: () => openRepairChatInHermes(currentReport).catch(e => setErrorMsg(e?.message || String(e))) }, 'Work through fixes in Hermes Chat'),
+            currentMarkdown ? h(Btn, { onClick: () => copyToClipboard(currentMarkdown, 'readout') }, 'Copy readout as text') : null
+          )
+        ),
+        h(
+          'div',
+          { className: 'ox-col' },
+          h(
+            Group,
+            { label: activeLensMeta.readHeading },
+            hasReads && (reads.generous || reads.skeptical)
+              ? h(
+                  'div',
+                  { className: 'ox-reads' },
+                  reads.generous
+                    ? h('div', { className: 'ox-read' }, h('div', { className: 'ox-read-h' }, h('i', { className: 'ox-led is-good' }), 'On a generous read'), h('p', null, reads.generous))
+                    : null,
+                  reads.skeptical
+                    ? h('div', { className: 'ox-read' }, h('div', { className: 'ox-read-h' }, h('i', { className: 'ox-led is-med' }), 'On a rushed or skeptical read'), h('p', null, reads.skeptical))
+                    : null
+                )
+              : hasReads
+                ? h('div', { className: 'ox-read' }, h('p', null, reads.text))
+                : steering && !steering.available
+                  ? h(
+                      'div',
+                      { className: 'ox-stack' },
+                      h('p', { className: 'ox-dim' }, 'First impressions need a small model.'),
+                      h(
+                        'div',
+                        { className: 'ox-row' },
+                        h(Btn, { small: true, onClick: installModelWithHermes }, 'Install with Hermes…'),
+                        h(Btn, { small: true, onClick: () => copyToClipboard('hermes optic setup', 'setup command') }, 'Copy command')
+                      )
+                    )
+                  : h('p', { className: 'ox-dim' }, 'No first impressions yet. Run a check.')
+          ),
+          possibleProfiles.length > 0
+            ? h(
+                Group,
+                { label: 'Are any of these accounts yours?' },
+                h(ListView, {
+                  label: 'Possible accounts',
+                  maxHeight: 140,
+                  columns: [
+                    {
+                      key: 'acct',
+                      label: 'Account',
+                      render: r =>
+                        h(
+                          'span',
+                          null,
+                          `${r.p.platform} ${r.p.target}`,
+                          r.p.url ? ' ' : null,
+                          r.p.url ? h('a', { href: r.p.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, 'view ↗') : null
+                        )
+                    },
+                    {
+                      key: 'act',
+                      label: '',
+                      width: 132,
+                      render: r =>
+                        r.ans
+                          ? h('span', { className: 'ox-dim' }, r.ans === 'yes' ? 'Confirmed yours' : 'Skipped')
+                          : h(
+                              'span',
+                              { className: 'ox-row', style: { flexWrap: 'nowrap' } },
+                              h(Btn, { small: true, onClick: () => answerProfile(r.p.platform, r.p.target, true) }, 'Yes, mine'),
+                              h(Btn, { small: true, onClick: () => answerProfile(r.p.platform, r.p.target, false) }, 'Not me')
+                            )
+                    }
+                  ],
+                  rows: possibleProfiles.slice(0, 8).map((p, idx) => {
+                    const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
+                    return { key: `${key}-${idx}`, p, ans: answered[key] }
+                  })
+                })
+              )
+            : null,
+          (ro.working || []).length > 0
+            ? h(
+                Group,
+                { label: 'Already working in your favor' },
+                h(
+                  'ul',
+                  { className: 'ox-list-items' },
+                  ro.working.map((w, i) => h('li', { key: i }, h('span', { 'aria-hidden': true }, '✓'), h('span', null, w)))
+                )
+              )
+            : null,
+          (currentReport.signalUpgrades || []).length > 0
+            ? h(
+                Group,
+                { label: 'Easy ways to strengthen your story' },
+                ...(currentReport.signalUpgrades || []).map(item =>
+                  h(
+                    'div',
+                    { key: item.id, className: 'ox-stack', style: { gap: 3 } },
+                    h('b', null, item.title),
+                    h('p', { className: 'ox-dim' }, item.rationale),
+                    item.suggestedRewrite
+                      ? h(
+                          'div',
+                          { className: 'ox-sunk-note' },
+                          h('p', null, item.suggestedRewrite),
+                          h('div', null, h(Btn, { small: true, onClick: () => copyToClipboard(item.suggestedRewrite, 'draft wording') }, 'Copy wording'))
+                        )
+                      : null
+                  )
+                )
+              )
+            : null,
+          (ro.connectable || []).length > 0
+            ? h(
+                Group,
+                { label: 'How someone could connect the dots' },
+                ...(ro.connectable || []).map((c, i) => h('div', { key: i, className: 'ox-chain' }, (c.steps || []).join('  →  ')))
+              )
+            : null,
+          (ro.accountsToList || []).length > 0
+            ? h(
+                Group,
+                {
+                  label: 'Accounts for your 5-year checklist',
+                  right: h(
+                    Btn,
+                    { small: true, onClick: () => copyToClipboard(ro.accountsToList.map(a => `${a.platform}: ${a.handle}`).join('\n'), 'account list') },
+                    'Copy list'
+                  )
+                },
+                h('div', { className: 'ox-row' }, ro.accountsToList.map((a, i) => h('span', { key: i, className: 'ox-chip' }, `${a.platform}: ${a.handle}`))),
+                h(
+                  'p',
+                  { className: 'ox-dim' },
+                  'DS-160 asks for every handle you used in the last 5 years. Check this list is complete.'
+                )
+              )
+            : null,
+          ro.remediation
+            ? h(RemediationPanel, { remediation: ro.remediation, lens: activeLensId, onDispatchPrompt: dispatch, onCopy: copyToClipboard })
+            : null
+        )
+      )
+    )
+  }
+
+  function renderSimulator() {
+    if (!currentReport) return h('div', { className: 'ox-stack' }, renderEmpty())
+    const simVal = simSignalByLens[activeLensId] !== undefined ? simSignalByLens[activeLensId] : currentReport.intendedSignal || ''
+    const draftVal = simDraftByLens[activeLensId] || ''
+    const simRes = simResultByLens[activeLensId] || null
+    const check = simRes?.draftCheck || null
+    const modelRead = simRes?.audienceRead && (simRes.audienceRead.generous || simRes.audienceRead.skeptical) ? simRes.audienceRead : null
+    const reads = modelRead || check?.reads || null
+    const stale = Boolean(simRes) && (simRes.forDraft !== draftVal || simRes.forGoal !== simVal)
+    const flagged = (check?.checks || []).filter(c => c.level === 'bad' || c.level === 'warn').map(c => `- ${c.text}`)
+    const toolLens = activeLensId === 'shadow' ? 'privacy' : activeLensId
+    const polishPrompt = [
+      `Help me rewrite this draft so it reads well to ${LENS_BY_ID[activeLensId]?.who?.toLowerCase() || 'readers'} and matches my real work.`,
+      `Goal: ${simVal || '(not set)'}`,
+      `Draft:\n${draftVal}`,
+      flagged.length ? `Optic flagged:\n${flagged.join('\n')}` : '',
+      `Check what my files back up with optic_report(lens="${toolLens}"), then give me a headline under 160 characters and a short bio.`
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const LED = { good: 'is-good', warn: 'is-med', bad: 'is-high' }
+    return h(
+      'div',
+      { className: 'ox-stack', style: { gap: 8 } },
+      h(
+        Group,
+        { label: 'What-If Signal Simulator' },
+        h('p', { className: 'ox-dim' }, 'Try a headline or bio before you post it.'),
+        h(
+          'div',
+          null,
+          h('label', { className: 'ox-label', htmlFor: 'ox-sim-goal' }, 'How do you want to come across?'),
+          h('input', {
+            id: 'ox-sim-goal',
+            className: 'ox-input',
+            value: simVal,
+            onChange: e => setSimSignalByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
+            placeholder: activeLensMeta.goalHint
+          })
+        ),
+        h(
+          'div',
+          null,
+          h('label', { className: 'ox-label', htmlFor: 'ox-sim-draft' }, 'Draft:'),
+          h('textarea', {
+            id: 'ox-sim-draft',
+            className: 'ox-textarea',
+            rows: 4,
+            value: draftVal,
+            onChange: e => setSimDraftByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
+            onKeyDown: e => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && draftVal.trim()) handleRunSimulation()
+            },
+            placeholder: 'Paste a headline, bio or summary…'
+          })
+        ),
+        h(
+          'div',
+          { className: 'ox-row' },
+          h(Btn, { primary: true, disabled: simRunning || !draftVal.trim(), onClick: handleRunSimulation, keys: 'Meta+Enter' }, simRunning ? 'Checking…' : 'Check draft'),
+          draftVal.trim() ? h(Btn, { onClick: () => dispatch(`Optic · Polish ${activeLensMeta.label} draft`, polishPrompt) }, 'Polish with Hermes') : null
+        )
+      ),
+      check
+        ? h(
+            Group,
+            { label: stale ? 'Result (edited since — check again)' : 'Result' },
+            h('p', { className: 'ox-headline' }, check.headline),
+            reads && (reads.generous || reads.skeptical)
+              ? h(
+                  'div',
+                  { className: 'ox-reads' },
+                  reads.generous
+                    ? h('div', { className: 'ox-read' }, h('div', { className: 'ox-read-h' }, h('i', { className: 'ox-led is-good' }), 'Generous read'), h('p', null, reads.generous))
+                    : null,
+                  reads.skeptical
+                    ? h('div', { className: 'ox-read' }, h('div', { className: 'ox-read-h' }, h('i', { className: 'ox-led is-med' }), 'Skeptical read'), h('p', null, reads.skeptical))
+                    : null
+                )
+              : null,
+            (check.checks || []).length
+              ? h(
+                  'ul',
+                  { className: 'ox-checks' },
+                  check.checks.map((c, i) => h('li', { key: i, className: `is-${c.level}` }, h('i', { className: `ox-led ${LED[c.level] || ''}` }), h('span', null, c.text)))
+                )
+              : null
+          )
+        : null
+    )
+  }
+
+  function renderMap() {
+    if (currentReport?.footprintSketch && (currentReport.footprintSketch.nodes || []).length > 0) {
+      return h(FootprintMap, { sketch: currentReport.footprintSketch, onDispatchPrompt: dispatch })
+    }
+    return h(Group, { label: 'Connection Map' }, h('p', null, 'Run a check to see the map.'))
+  }
+
+  function renderPrivacy() {
+    return h(
+      'div',
+      { className: 'ox-cols' },
+      h(
+        'div',
+        { className: 'ox-col' },
+        h(
+          Group,
+          { label: 'Check settings' },
+          h(Check, { checked: age18, onChange: v => setConsent('age', v), label: 'I am 18 or older' }),
+          h(Check, { checked: firstParty, onChange: v => setConsent('self', v), label: 'I am checking only myself' }),
+          h(Check, { checked: runExternal, onChange: toggleExternal, label: 'Check public sources' }),
+          h(Check, { checked: runHostLlm, onChange: toggleHostLlm, label: 'Let Hermes polish the wording' }),
+          h('div', { className: 'ox-form' }, h('label', { htmlFor: 'ox-p-region' }, 'Reader context:'), h(Select, { id: 'ox-p-region', value: region, onChange: chooseRegion, options: REGIONS })),
+          !age18 || !firstParty ? h('div', { className: 'ox-tip' }, 'Tick both to run a check.') : null
+        ),
+        h(
+          Group,
+          { label: 'Your accounts and links' },
+          h(AccountsEditor, {
+            idPrefix: 'ox-p',
+            rows: linkRows,
+            onAdd: addLinks,
+            onRemove: removeLink,
+            hasEmail: extraEmails.length > 0,
+            checkBreaches,
+            setCheckBreaches,
+            listHeight: 130,
+            footer: coverage
+              ? h('p', { className: 'ox-dim' }, `Last check: ${coverage.ok} answered · ${coverage.notFound} not found · ${coverage.unavailable} unavailable`)
+              : null
+          })
+        ),
+        h(
+          Group,
+          { label: 'Saved data' },
+          h('div', { className: 'ox-row' }, h(Btn, { disabled: isRunning, onClick: () => setDialog('wipe') }, 'Erase saved data…'), h(Btn, { disabled: isRunning, onClick: openSetup }, 'Run Setup…'))
+        )
+      ),
+      h(
+        'div',
+        { className: 'ox-col' },
+        h(
+          Group,
+          { label: 'Folders read offline' },
+          h(FoldersEditor, {
+            idPrefix: 'ox-p',
+            roots,
+            extraSet: extraScopeSet,
+            onAddPaths: addScopePaths,
+            onRemove: removeScopePath,
+            defaultPath: folderStart,
+            listHeight: 140,
+            footer: h('p', { className: 'ox-dim' }, 'Add folders with your resume, LinkedIn export or social archives.')
+          })
+        ),
+        h(
+          Group,
+          { label: 'Privacy receipt' },
+          purgeReceipt
+            ? h(
+                'div',
+                { className: 'ox-stack' },
+                h('p', null, h('b', null, purgeReceipt.verified ? '✓ Working copies erased.' : 'Cleanup ran.')),
+                h(
+                  'p',
+                  { className: 'ox-dim' },
+                  [
+                    purgeReceipt.keyDestroyed ? 'Key destroyed' : '',
+                    purgeReceipt.purgedAt ? formatWhen(purgeReceipt.purgedAt) : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                )
+              )
+            : h('p', { className: 'ox-dim' }, 'Appears after your first check.')
+        )
+      )
+    )
+  }
+
+  const menus = [
+    {
+      id: 'file',
+      label: 'File',
+      items: [
+        { label: runExternal ? 'Run check' : 'Run offline check', onSelect: handleStartAudit, disabled: !canRun },
+        { label: 'Check public web sources', checkbox: true, checked: runExternal, onSelect: () => toggleExternal(!runExternal) },
+        '-',
+        { label: 'Copy readout as text', onSelect: () => copyToClipboard(currentMarkdown, 'readout'), disabled: !currentMarkdown },
+        '-',
+        { label: 'Erase saved data…', onSelect: () => setDialog('wipe'), disabled: isRunning }
+      ]
+    },
+    {
+      id: 'view',
+      label: 'View',
+      items: [
+        ...VIEWS.map(([id, label]) => ({ label, radio: true, checked: subView === id, onSelect: () => setSubView(id) })),
+        '-',
+        { label: 'Show completed items', checkbox: true, checked: showResolved, onSelect: () => setShowResolved(v => !v) }
+      ]
+    },
+    {
+      id: 'reader',
+      label: 'Reader',
+      items: [
+        ...LENS_TABS.map(t => ({ label: t.label, radio: true, checked: activeLensId === t.id, onSelect: () => chooseLens(t.id) })),
+        '-',
+        { header: 'Reader context' },
+        ...REGIONS.map(([id, label]) => ({ label, radio: true, checked: region === id, onSelect: () => chooseRegion(id) }))
+      ]
+    },
+    {
+      id: 'tools',
+      label: 'Tools',
+      items: [
+        {
+          label: 'Work through fixes in Hermes Chat',
+          disabled: !currentReport,
+          onSelect: () => openRepairChatInHermes(currentReport).catch(e => setErrorMsg(e?.message || String(e)))
+        },
+        { label: 'Test a draft…', disabled: !currentReport, onSelect: () => setSubView('simulator') },
+        '-',
+        { label: 'Add folders…', onSelect: addFoldersFromMenu },
+        ...(steering && !steering.available ? [{ label: 'Install first impressions…', onSelect: installModelWithHermes }] : [])
+      ]
+    },
+    {
+      id: 'help',
+      label: 'Help',
+      items: [{ label: 'Run Setup…', onSelect: openSetup, disabled: isRunning }, '-', { label: 'About Optic', onSelect: () => setDialog('about') }]
+    }
+  ]
+
+  const statusText = isRunning
+    ? `Checking… ${Math.round(progress)}%`
+    : notice || pollIssue || (overviewQuery.isLoading ? 'Loading…' : !age18 || !firstParty ? 'Consent needed to run a check' : 'Ready')
+  const lastWhen = formatWhen(currentReport?.generatedAt)
+
+  const wizard = wizOpen
+    ? h(SetupWizard, {
+        s: {
+          step: wizStep,
+          setStep: goSetupStep,
+          runState: wizRunState,
+          runError: wizError || jobError,
+          progress,
+          phaseStates: jobState?.phaseStates,
+          nowLine: latestTraceLine(jobState),
+          summary: currentReport?.inferredSummary || '',
+          fixCount: activeFixItems.length,
+          lens: activeLensId,
+          lensPicked,
+          pickLens: id => {
+            setLensPicked(true)
+            chooseLens(id)
+          },
+          goal: setupGoal,
+          setGoal: setSetupGoal,
+          age18,
+          firstParty,
+          setAge18: v => setConsent('age', v),
+          setFirstParty: v => setConsent('self', v),
+          foundAccounts,
+          candidates: possibleProfiles,
+          answered,
+          answerProfile,
+          linkRows,
+          addLinks,
+          removeLink,
+          hasEmail: extraEmails.length > 0,
+          checkBreaches,
+          setCheckBreaches,
+          scope,
+          roots,
+          extraScopeSet,
+          folderStart,
+          addFolders: addScopePaths,
+          onRemoveFolder: removeScopePath,
+          goalSuggestion: lensPicked ? scope?.inferredSignals?.[activeLensId] || '' : '',
+          runExternal,
+          setRunExternal: toggleExternal,
+          region,
+          setRegion: chooseRegion,
+          runHostLlm,
+          setRunHostLlm: toggleHostLlm,
+          steeringReady: Boolean(steering && steering.available),
+          copy: copyToClipboard,
+          canRun: Boolean(rest) && age18 && firstParty,
+          onRun: runFromSetup,
+          onFinish: finishSetup,
+          onCancel: () => setDialog('quitSetup')
+        }
+      })
+    : null
+
+  const panelId = 'ox-panel'
+  const body = { readout: renderReadout, simulator: renderSimulator, map: renderMap, privacy: renderPrivacy }[subView] || renderReadout
+
+  return h(
+    'div',
+    { id: 'optic-ox' },
+    h('style', null, OX_CSS),
+    wizard ||
+      h(
+        'div',
+        { className: 'ox-window' },
+        h(TitleBar, { title: `${activeLensMeta.label} - Optic`, onHelp: () => setDialog('about') }),
+        h(MenuBar, { menus }),
+        h(
+          'div',
+          { className: 'ox-toolbar' },
+          h(Btn, { primary: true, disabled: !canRun, onClick: handleStartAudit, title: !age18 || !firstParty ? 'Confirm 18+ and self-check under Accounts & Privacy' : undefined }, h(PlayGlyph, null), isRunning ? `Checking ${Math.round(progress)}%` : runExternal ? 'Run check' : 'Run offline check'),
+          h('span', { className: 'ox-tool-sep', 'aria-hidden': true }),
+          h('label', null, h('span', null, 'Reader:'), h(Select, { value: activeLensId, onChange: chooseLens, options: LENS_TABS.map(t => [t.id, t.label]), label: 'Reader' })),
+          h('label', null, h('span', null, 'Context:'), h(Select, { value: region, onChange: chooseRegion, options: REGIONS, label: 'Reader context' })),
+          h('span', { className: 'ox-tool-sep', 'aria-hidden': true }),
+          h(Check, { checked: runExternal, onChange: toggleExternal, label: 'Public web' })
+        ),
+        h(
+          'div',
+          { className: 'ox-body' },
+          h(Tabs, { tabs: VIEWS, active: subView, onChange: setSubView, panelId }),
+          h(
+            'div',
+            { className: 'ox-tabpanel', id: panelId, role: 'tabpanel', 'aria-labelledby': `ox-tab-${subView}` },
+            h('div', { className: 'ox-scroll' }, body())
+          )
+        ),
+        h(
+          'div',
+          { className: 'ox-status', role: 'status' },
+          h('div', { className: 'ox-grow' }, isRunning ? h(Progress, { value: progress }) : null, h('span', null, statusText)),
+          h('div', { className: 'ox-opt' }, activeLensMeta.label),
+          h('div', { className: 'ox-opt' }, currentReport ? (currentReport.phase === 'local' ? 'Offline only' : 'Offline + web') : 'No readout'),
+          lastWhen ? h('div', { className: 'ox-opt' }, lastWhen) : null,
+          currentReport ? h('div', null, `${activeFixItems.length} open · ${completedFixItems.length} done`) : null
+        )
+      ),
+    dialog === 'wipe'
+      ? h(
+          MsgBox,
+          {
+            title: 'Erase saved data',
+            icon: 'warn',
+            onClose: () => setDialog(null),
+            defaultIndex: 1, // Enter cancels; erasing takes a deliberate click
+            buttons: [
+              { label: 'Erase', onClick: handleWipe },
+              { label: 'Cancel', onClick: () => setDialog(null) }
+            ]
+          },
+          h('b', null, 'Erase all saved Optic data?'),
+          h('p', null, 'Readouts, accounts and history will be deleted. This can’t be undone.')
+        )
+      : null,
+    dialog === 'quitSetup'
+      ? h(
+          MsgBox,
+          {
+            title: 'Optic Setup',
+            icon: 'question',
+            onClose: () => setDialog(null),
+            buttons: [
+              { label: 'Keep going', onClick: () => setDialog(null) },
+              { label: 'Quit Setup', onClick: quitSetup }
+            ]
+          },
+          h('b', null, 'Quit Setup now?'),
+          h('p', null, 'Your answers are kept.')
+        )
+      : null,
+    dialog === 'about'
+      ? h(
+          MsgBox,
+          { title: 'About Optic', icon: 'info', onClose: () => setDialog(null), buttons: [{ label: 'OK', onClick: () => setDialog(null) }] },
+          h('b', null, overviewQuery.data?.version ? `Optic ${overviewQuery.data.version}` : 'Optic'),
+          h('p', null, 'How you read to recruiters, investors, visa reviewers and strangers.')
+        )
+      : null,
+    errorMsg
+      ? h(
+          MsgBox,
+          { title: 'Optic', icon: 'error', onClose: () => setErrorMsg(''), buttons: [{ label: 'OK', onClick: () => setErrorMsg('') }] },
+          h('p', null, errorMsg)
+        )
+      : null
+  )
 }
 
 export default {
@@ -2531,7 +3448,7 @@ export default {
       id: 'page',
       area: ROUTES_AREA,
       data: { path: '/optic' },
-      render: () => jsx(OpticHumanApp, { ctx })
+      render: () => jsx(OpticApp, { ctx })
     })
     ctx.register({
       id: 'navigation',

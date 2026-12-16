@@ -59,6 +59,14 @@ def _mask(secret: str) -> str:
     return secret[:4] + "…" + f"({len(secret)} chars)" if len(secret) > 8 else "****"
 
 
+def _article(label: str) -> str:
+    """'An AWS key', 'A GitHub token': acronyms go by how their first letter sounds."""
+    first = (label or "x").split()[0]
+    if len(first) > 1 and first.isupper():
+        return "An" if first[0] in "AEFHILMNORSX" else "A"
+    return "An" if first[:1].lower() in "aeiou" else "A"
+
+
 def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "sec") -> List[Finding]:
     out: List[Finding] = []
     seen: set = set()
@@ -70,6 +78,12 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
         library = library_hits(text)
     except Exception:
         library = []
+    public = str(source_url or "").lower().startswith(("http://", "https://"))
+    where = "visible in public text" if public else "in your files"
+    why = ("Anyone can copy a published credential, and automated scanners find them within minutes of publishing. "
+           "A leaked key also reads as careless to a reviewer." if public else
+           "If this file is ever shared or pushed, anyone who sees it can use the key. "
+           "A leaked key also reads as careless to a reviewer.")
     for label, rx in patterns:
         for m in rx.finditer(text or ""):
             val = m.group(0)
@@ -79,9 +93,8 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
             out.append(Finding(
                 id=f"{prefix}-{len(out) + 1}",
                 kind="secret", severity="high", platform=platform,
-                title=f"A {label} is visible in public text",
-                why="Anyone can copy a published credential, and automated scanners find them within minutes of publishing. "
-                    "A leaked key also reads as careless to a reviewer.",
+                title=f"{_article(label)} {label} is {where}",
+                why=why,
                 fix="Revoke or rotate the credential first, then remove it from the file. Deleting it alone does not help, "
                     "because git history and web archives keep a copy.",
                 excerpt=_mask(val), source_url=source_url,
@@ -94,9 +107,8 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
         out.append(Finding(
             id=f"{prefix}-{len(out) + 1}",
             kind="secret", severity="high", platform=platform,
-            title=f"A {label} is visible in public text",
-            why="Anyone can copy a published credential, and automated scanners find them within minutes of publishing. "
-                "A leaked key also reads as careless to a reviewer.",
+            title=f"{_article(label)} {label} is {where}",
+            why=why,
             fix="Revoke or rotate the credential first, then remove it from the file. Deleting it alone does not help, "
                 "because git history and web archives keep a copy.",
             excerpt=_mask(val), source_url=source_url,

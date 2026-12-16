@@ -249,9 +249,11 @@ def execute_zero_input_sweep(
         try:
             from ..integrations.secrets_ext import scan_git_repo_secrets
             me_local = graph.nodes[onto.nid("Person", "self")]
-            for repo in (harvest.get("localRepos") or [])[:4]:
+            for ri, repo in enumerate((harvest.get("localRepos") or [])[:4], 1):
                 if repo.get("path"):
-                    for sf in scan_git_repo_secrets(repo["path"], platform=f"Local Git ({repo.get('name', 'repo')})"):
+                    # One prefix per repo, so finding ids (and the panel's row keys) stay unique.
+                    for sf in scan_git_repo_secrets(repo["path"], platform=f"Local Git ({repo.get('name', 'repo')})",
+                                                    prefix=f"gitsec{ri}"):
                         onto._attach_finding(graph, me_local, sf, phase=onto.PHASE_LOCAL)
         except Exception:
             pass
@@ -821,6 +823,19 @@ def simulate_what_if(body: Dict[str, Any]) -> Dict[str, Any]:
     draft_text = str(body.get("draft_text") or "").strip()[:6000]
     resolved_keys = {str(k).strip().lower() for k in (body.get("resolved_keys") or []) if str(k).strip()}
 
+    draft_check = None
+    if draft_text:
+        from .draft_check import check_draft
+
+        draft_check = check_draft(
+            draft_text,
+            goal=intended_signal,
+            lens=lens,
+            facts=dict(latest_job.get("ontologyFacts") or {}),
+            readout=(base_report or {}).get("readout") or {},
+            resolved=resolved_keys,
+        )
+
     sim_findings: List[det.Finding] = []
     if base_report:
         base_fixes = (base_report.get("readout") or {}).get("fixFirst") or []
@@ -850,7 +865,7 @@ def simulate_what_if(body: Dict[str, Any]) -> Dict[str, Any]:
             )
 
     base_facts = dict(latest_job.get("ontologyFacts") or {})
-    if draft_text and len(draft_text) >= 30:
+    if draft_text and len(draft_text) >= 30 and (draft_check or {}).get("backed"):
         sup = dict(base_facts.get("signalSupport") or {})
         sup["independentSources"] = max(2, int(sup.get("independentSources") or 0) + 1)
         base_facts["signalSupport"] = sup
@@ -914,5 +929,6 @@ def simulate_what_if(body: Dict[str, Any]) -> Dict[str, Any]:
         "simulatedReport": sim_rep,
         "scoreDeltas": deltas,
         "audienceRead": sim_audience_read,
+        "draftCheck": draft_check,
     }
 

@@ -525,6 +525,7 @@ def analyze(g: FootprintGraph) -> Dict[str, Any]:
         "exposedContactPoints": [n.label for n in g.of_type("ContactPoint") if n.props.get("kind") in ("email", "phone")][:6],
         "credentials": len(g.of_type("Credential")),
         "exposureChains": exposure_chains(g),
+        "graphMetrics": graph_metrics(g),
         "strengths": strengths(g),
     }
 
@@ -539,28 +540,99 @@ def _surface_name(n: Node) -> str:
     return re.sub(r"\s+@", " @", n.label)
 
 
+def _build_nx_identity_graph(g: FootprintGraph):
+    """Build an undirected NetworkX graph over public link/handle edges (BSD-3), or None if unavailable."""
+    try:
+        import networkx as nx  # type: ignore
+    except Exception:
+        return None
+    nxg = nx.Graph()
+    for n in g.nodes.values():
+        if n.type in ("Identity", "Surface"):
+            nxg.add_node(n.id, label=_surface_name(n), ntype=n.type)
+    for e in g.edges.values():
+        if e.rel in ("same_handle", "links_to") and e.src in g.nodes and e.dst in g.nodes:
+            nxg.add_edge(e.src, e.dst, rel=e.rel)
+    return nxg
+
+
+def graph_metrics(g: FootprintGraph) -> Dict[str, Any]:
+    """Compute linkability summary via NetworkX when installed (graceful empty fallback)."""
+    nxg = _build_nx_identity_graph(g)
+    if nxg is None or nxg.number_of_nodes() == 0:
+        return {"engine": "builtin", "components": 0, "hubSurface": None}
+    try:
+        import networkx as nx  # type: ignore
+
+        comps = [c for c in nx.connected_components(nxg) if len(c) > 1]
+        deg = sorted(nxg.degree(), key=lambda kv: kv[1], reverse=True)
+        hub = _surface_name(g.nodes[deg[0][0]]) if deg and deg[0][1] >= 2 else None
+        return {
+            "engine": "networkx",
+            "nodes": nxg.number_of_nodes(),
+            "edges": nxg.number_of_edges(),
+            "linkedClusters": len(comps),
+            "largestCluster": max((len(c) for c in comps), default=0),
+            "hubSurface": hub,
+        }
+    except Exception:
+        return {"engine": "builtin", "components": 0, "hubSurface": None}
+
+
 def exposure_chains(g: FootprintGraph, limit: int = 3) -> List[Dict[str, Any]]:
     """Short paths a stranger could follow from one public account to something private.
 
     Example: "@mona on Bluesky → same username on GitHub → your public commits show m***@gmail.com".
+    Uses NetworkX shortest_path (BSD-3) when available, with pure-Python BFS fallback.
     Built only from edges Optic actually observed; no guessing.
     """
-    adj: Dict[str, List[Tuple[str, str]]] = {}
-    for e in g.edges.values():
-        if e.rel in ("same_handle", "links_to"):
-            adj.setdefault(e.src, []).append((e.dst, e.rel))
-            adj.setdefault(e.dst, []).append((e.src, e.rel))
     risky: Dict[str, List[Node]] = {}
     for f in g.of_type("Finding"):
         if f.props.get("kind") in _CHAIN_KINDS and f.props.get("severity") in ("high", "medium"):
             for src in g.inc(f, "evidences"):
                 if src.type in ("Surface", "Identity"):
                     risky.setdefault(src.id, []).append(f)
+
     chains: List[Dict[str, Any]] = []
     seen: Set[Tuple[str, str]] = set()
+    nxg = _build_nx_identity_graph(g)
+
+    if nxg is not None and risky:
+        import networkx as nx  # type: ignore
+
+        starts = [nid_ for nid_ in nxg.nodes() if nxg.degree(nid_) > 0]
+        for start_id in starts:
+            for target_id, f_list in risky.items():
+                if start_id == target_id or target_id not in nxg:
+                    continue
+                try:
+                    path = nx.shortest_path(nxg, source=start_id, target=target_id)
+                except nx.NetworkXNoPath:
+                    continue
+                if len(path) < 2 or len(path) > 4:
+                    continue
+                for f in f_list:
+                    key = (start_id, f.id)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    steps = [_surface_name(g.nodes[path[0]])]
+                    for i in range(len(path) - 1):
+                        rel = (nxg.get_edge_data(path[i], path[i + 1]) or {}).get("rel", "links_to")
+                        nxt = _surface_name(g.nodes[path[i + 1]])
+                        steps.append(f"same username on {nxt}" if rel == "same_handle" else f"which links to {nxt}")
+                    steps.append(str(f.props.get("title", "")).rstrip("."))
+                    chains.append({"steps": steps, "severity": f.props.get("severity"), "endsAt": f.props.get("kind")})
+        chains.sort(key=lambda c: (0 if c["severity"] == "high" else 1, len(c["steps"])))
+        return chains[:limit]
+
+    adj: Dict[str, List[Tuple[str, str]]] = {}
+    for e in g.edges.values():
+        if e.rel in ("same_handle", "links_to"):
+            adj.setdefault(e.src, []).append((e.dst, e.rel))
+            adj.setdefault(e.dst, []).append((e.src, e.rel))
     starts = [n for n in g.nodes.values() if n.type in ("Identity", "Surface") and n.id in adj]
     for start in starts:
-        # breadth-first, at most 3 hops
         frontier = [(start.id, [start.id], [])]
         visited = {start.id}
         while frontier:

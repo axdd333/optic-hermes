@@ -151,6 +151,17 @@ class PiiRedactor:
             return self._get_token("PERSON", "@" + raw_handle)
 
         out = _HANDLE_RE.sub(_replace_handle, out)
+
+        # 7. Optional Microsoft Presidio (MIT) pass when installed
+        try:
+            from . import adapters as _adapters
+
+            presidio_out = _adapters.presidio_redact(out)
+            if presidio_out is not None and presidio_out != out:
+                self.redactions_count += 1
+                out = presidio_out
+        except Exception:
+            pass
         return out
 
     def stats(self) -> Dict[str, int]:
@@ -194,12 +205,14 @@ class ScrubResult:
     telemetry: Dict[str, Any]
     outbound_payload: Dict[str, Any]
     warnings: List[str] = field(default_factory=list)
+    exif_findings: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "telemetry": self.telemetry,
             "outboundPayload": self.outbound_payload,
             "warnings": self.warnings,
+            "exifFindings": self.exif_findings,
         }
 
 
@@ -373,6 +386,22 @@ def scrub_local_source(
     raw_items_seen = 0
     benign_filtered = 0
     candidates: List[ScrubbedSnippet] = []
+    exif_findings: List[Dict[str, Any]] = []
+    exif_images_checked = 0
+    _IMAGE_EXIF_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+
+    def _inspect_image_exif(rel_name: str, img_bytes: bytes) -> None:
+        nonlocal exif_images_checked
+        if exif_images_checked >= 80 or len(exif_findings) >= 10:
+            return
+        exif_images_checked += 1
+        try:
+            from . import detectors as _det
+            plat = _detect_platform(rel_name)
+            for f in _det.detect_exif_gps_bytes(img_bytes, rel_path=rel_name, platform=plat):
+                exif_findings.append(f.to_dict())
+        except Exception:
+            pass
 
     def _process_text_entry(rel_name: str, raw_bytes: bytes) -> None:
         nonlocal files_extracted, raw_items_seen, benign_filtered
@@ -435,6 +464,11 @@ def scrub_local_source(
                     continue
                 ext = Path(rel).suffix.lower()
                 if ext in _MEDIA_EXTENSIONS or ext not in _TEXT_EXTENSIONS:
+                    if ext in _IMAGE_EXIF_EXTS and info.file_size <= 15 * 1024 * 1024:
+                        try:
+                            _inspect_image_exif(rel, zf.read(info))
+                        except Exception:
+                            pass
                     media_skipped += 1
                     continue
                 if info.file_size > 25 * 1024 * 1024:
@@ -513,6 +547,7 @@ def scrub_local_source(
         "filesExtracted": files_extracted,
         "dmsDiscardedLocally": dms_discarded,
         "mediaFilesSkipped": media_skipped,
+        "exifGpsLeaksDetected": len(exif_findings),
         "rawItemsScanned": raw_items_seen,
         "benignItemsFiltered": benign_filtered,
         "candidateSnippetsReady": len(selected),
@@ -520,4 +555,9 @@ def scrub_local_source(
         "outboundCapBytes": max_outbound_bytes,
         "piiRedaction": pii_stats,
     }
-    return ScrubResult(telemetry=telemetry, outbound_payload=outbound_payload, warnings=warnings)
+    return ScrubResult(
+        telemetry=telemetry,
+        outbound_payload=outbound_payload,
+        warnings=warnings,
+        exif_findings=exif_findings,
+    )

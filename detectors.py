@@ -124,17 +124,33 @@ _TOPIC_COPY = {
 
 def detect_sensitive_topics(text: str, *, platform: str, source_url: str, prefix: str = "top") -> List[Finding]:
     out: List[Finding] = []
+    seen_ids: set = set()
     for topic, rx in _TOPICS.items():
         m = rx.search(text or "")
         if not m:
             continue
         title, why, fix = _TOPIC_COPY[topic]
+        fid = f"{prefix}-{topic}"
+        seen_ids.add(topic)
         out.append(Finding(
-            id=f"{prefix}-{topic}", kind="sensitive_topic", severity="low" if topic != "immigration" else "medium",
+            id=fid, kind="sensitive_topic", severity="low" if topic != "immigration" else "medium",
             platform=platform, title=title, why=why, fix=fix,
             excerpt="", source_url=source_url,  # point to it; never copy health/belief/status text
             verdict="Prepare Honest Context" if topic == "immigration" else "Gradual Review / Archive",
         ))
+    # Optional GLiNER (Apache-2.0) zero-shot sensitive-topic NER when installed & enabled
+    try:
+        from . import adapters as _adapters
+
+        for gf in _adapters.gliner_detect_sensitive_topics(
+            text, platform=platform, source_url=source_url, prefix=f"{prefix}-gl"
+        ):
+            topic_key = gf.id.rsplit("-", 1)[-1]
+            if topic_key not in seen_ids:
+                seen_ids.add(topic_key)
+                out.append(gf)
+    except Exception:
+        pass
     return out
 
 
@@ -244,3 +260,196 @@ def email_mask(addr: str) -> str:
         return "***"
     local, domain = addr.split("@", 1)
     return (local[:1] + "***" if local else "***") + "@" + domain
+
+
+# ── EXIF / GPS photo metadata leak detector (Pillow MIT-CMU; optional ExifTool fallback) ──
+_GPS_IFD_TAG = 34853
+_CAMERA_TAGS = {271, 272}  # Make, Model
+
+
+def detect_exif_gps_bytes(
+    raw_bytes: bytes,
+    *,
+    rel_path: str,
+    platform: str = "Archive",
+    prefix: str = "exif",
+) -> List[Finding]:
+    """Inspect image bytes in-memory for GPS coordinates or device EXIF metadata.
+
+    Strictly follows Optic's 'flag the location, never copy the coordinates' rule.
+    Uses Pillow (MIT-CMU) when installed; returns [] cleanly otherwise.
+    """
+    if not raw_bytes or len(raw_bytes) > 15 * 1024 * 1024:
+        return []
+    has_gps = False
+    has_camera = False
+    try:
+        import io
+        from PIL import Image  # type: ignore
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            exif = img.getexif()
+            if exif:
+                gps_ifd = None
+                try:
+                    gps_ifd = exif.get_ifd(_GPS_IFD_TAG)
+                except Exception:
+                    gps_ifd = exif.get(_GPS_IFD_TAG)
+                if isinstance(gps_ifd, dict) and any(k in gps_ifd for k in (1, 2, 3, 4)):
+                    has_gps = True
+                elif gps_ifd:
+                    has_gps = True
+                if any(exif.get(tag) for tag in _CAMERA_TAGS):
+                    has_camera = True
+    except Exception:
+        return []
+
+    if not has_gps:
+        return []
+
+    detail = "GPS coordinates" + (" and camera model" if has_camera else "")
+    safe_name = rel_path.split("/")[-1][:80]
+    return [
+        Finding(
+            id=f"{prefix}-{abs(hash(rel_path)) % 100000}",
+            kind="location",
+            severity="medium",
+            platform=platform,
+            title=f"Photo '{safe_name}' contains embedded {detail} in EXIF metadata",
+            why=(
+                "Photos uploaded to personal websites, GitHub repos, or forums that do not strip EXIF "
+                "carry exact latitude/longitude of where they were taken (often home or workplace)."
+            ),
+            fix=(
+                "Strip EXIF/GPS metadata before publishing photos (e.g. macOS Preview export without "
+                "location, or disable location tagging on your camera)."
+            ),
+            excerpt="",  # never copy raw GPS coordinates
+            source_url=rel_path,
+            verdict="Gradual Review / Archive",
+        )
+    ]
+
+
+# ── Git history secret scanning (gitleaks MIT, optional detect-secrets Apache-2.0) ──
+def scan_git_repo_secrets(
+    repo_path: str,
+    *,
+    platform: str = "Local Git Repo",
+    prefix: str = "gitsec",
+    timeout_s: float = 10.0,
+) -> List[Finding]:
+    """Scan a local git repository (including commit history) for leaked credentials.
+
+    Uses `gitleaks` (MIT) if on PATH, falling back to `detect-secrets` (Apache-2.0) if installed.
+    Runs 100% offline. Masks every match so raw credentials never enter findings.
+    """
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    rp = Path(repo_path)
+    if not rp.is_dir():
+        return []
+
+    findings: List[Finding] = []
+    seen: set = set()
+    repo_name = rp.name
+
+    gitleaks_bin = shutil.which("gitleaks")
+    if gitleaks_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    gitleaks_bin,
+                    "detect",
+                    "--source",
+                    str(rp),
+                    "--no-banner",
+                    "--redact",
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    "-",
+                    "--exit-code",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            raw_out = (proc.stdout or "").strip()
+            if raw_out.startswith("["):
+                items = json.loads(raw_out)
+                for item in items[:15]:
+                    rule = str(item.get("Description") or item.get("RuleID") or "Secret")
+                    fpath = str(item.get("File") or "")
+                    commit = str(item.get("Commit") or "")[:8]
+                    key = (rule, fpath, commit)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    loc = f"{repo_name}/{fpath}" + (f" (commit {commit})" if commit else "")
+                    findings.append(
+                        Finding(
+                            id=f"{prefix}-{len(findings) + 1}",
+                            kind="secret",
+                            severity="high",
+                            platform=platform,
+                            title=f"{rule} found in git history of {repo_name}",
+                            why=(
+                                "Credentials committed to git history stay recoverable even after deleting "
+                                "the file in a later commit. If this repo is pushed publicly, automated "
+                                "scanners find exposed keys within minutes."
+                            ),
+                            fix=(
+                                "Revoke and rotate the credential first, then scrub it from git history "
+                                "(e.g. `git filter-repo`) before pushing."
+                            ),
+                            excerpt=f"[REDACTED] in {loc[:120]}",
+                            source_url=loc,
+                            verdict="Gradual Review / Archive",
+                        )
+                    )
+                return findings
+        except Exception:
+            pass
+
+    # Optional Apache-2.0 fallback: Yelp detect-secrets
+    try:
+        from detect_secrets.core.secrets_collection import SecretsCollection  # type: ignore
+        from detect_secrets.settings import default_settings  # type: ignore
+
+        secrets = SecretsCollection()
+        with default_settings():
+            for child in list(rp.glob("*"))[:40]:
+                if child.is_file() and child.stat().st_size < 250_000:
+                    secrets.scan_file(str(child))
+        for fname, sec_set in secrets.data.items():
+            for sec in list(sec_set)[:3]:
+                rel = Path(fname).name
+                key = (sec.type, rel)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(
+                    Finding(
+                        id=f"{prefix}-ds-{len(findings) + 1}",
+                        kind="secret",
+                        severity="high",
+                        platform=platform,
+                        title=f"{sec.type} detected in {repo_name}/{rel}",
+                        why="Possible credential in repository file; if pushed publicly, scanners harvest it quickly.",
+                        fix="Revoke/rotate if real, move to environment variables, and add the file to .gitignore.",
+                        excerpt=f"[REDACTED] in {repo_name}/{rel}",
+                        source_url=f"{repo_name}/{rel}",
+                        verdict="Gradual Review / Archive",
+                    )
+                )
+    except Exception:
+        pass
+
+    return findings
+

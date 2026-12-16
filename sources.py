@@ -479,10 +479,39 @@ def website(ctx: Ctx, url: str) -> SourceResult:
     r.status, r.detail = _status_from_fetch(pres)
     if r.status != S_OK:
         return r
+    html_text = pres.text()
     p = _SiteParser()
     try:
-        p.feed(pres.text())
+        p.feed(html_text)
     except Exception:  # noqa: BLE001 - malformed HTML must not crash the audit
+        pass
+    rel_me_links: List[str] = list(p.rel_me)
+    hcard_emails: List[str] = []
+    hcard_phones: List[str] = []
+    # Optional MIT microformats parser (mf2py) for proper rel="me" and h-card extraction
+    try:
+        import mf2py  # type: ignore
+
+        parsed_mf2 = mf2py.parse(doc=html_text, url=url) or {}
+        for href in (parsed_mf2.get("rels") or {}).get("me") or []:
+            if isinstance(href, str) and href not in rel_me_links:
+                rel_me_links.append(href)
+        for item in parsed_mf2.get("items") or []:
+            if "h-card" in (item.get("type") or []):
+                props = item.get("properties") or {}
+                for em in props.get("email") or []:
+                    s = str(em).replace("mailto:", "").strip().lower()
+                    if "@" in s:
+                        hcard_emails.append(s)
+                for ph in props.get("tel") or []:
+                    s = str(ph).replace("tel:", "").strip()
+                    if s:
+                        hcard_phones.append(s)
+                for u in props.get("url") or []:
+                    if isinstance(u, str) and u not in rel_me_links:
+                        rel_me_links.append(u)
+        r.meta["mf2py"] = True
+    except Exception:
         pass
     body = re.sub(r"\s+", " ", " ".join(p.text)).strip()
     title = re.sub(r"\s+", " ", p.title).strip()[:160]
@@ -491,8 +520,12 @@ def website(ctx: Ctx, url: str) -> SourceResult:
     r.snippets.append(_snippet(ctx, id="web-site-1", platform="Personal Website", url=url,
                                text=f"Website '{title}'. {p.desc[:300]} {body[:500]}", triage=75))
     _scan_text(ctx, r, body, platform="Personal Website", url=url, prefix="web")
-    emails = sorted({e.lower() for e in _EMAIL_RX.findall(body)} | {e.lower() for e in p.mailto if "@" in e})
-    phones = sorted(set(_PHONE_RX.findall(body)))
+    emails = sorted(
+        {e.lower() for e in _EMAIL_RX.findall(body)}
+        | {e.lower() for e in p.mailto if "@" in e}
+        | set(hcard_emails)
+    )
+    phones = sorted(set(_PHONE_RX.findall(body)) | set(hcard_phones))
     if emails or phones:
         r.findings.append(Finding(
             id="web-contact", kind="email_exposure", severity="medium", platform="Personal Website",
@@ -502,13 +535,17 @@ def website(ctx: Ctx, url: str) -> SourceResult:
             excerpt=", ".join(det.email_mask(e) for e in emails[:3]) + (f" + {len(phones)} phone number(s)" if phones else ""),
             source_url=url))
     # rel="me" is the open identity-linking standard (IndieWeb / Mastodon verification)
-    for href in p.rel_me[:12]:
+    seen_disc = set()
+    for href in rel_me_links[:16]:
         for plat, rx in _HANDLE_FROM_URL:
             m = rx.search(href)
             if m:
-                r.discovered.append({"platform": plat, "handle": m.group(1)})
+                key = (plat, m.group(1).lower())
+                if key not in seen_disc:
+                    seen_disc.add(key)
+                    r.discovered.append({"platform": plat, "handle": m.group(1)})
                 break
-    r.meta["relMeLinks"] = len(p.rel_me)
+    r.meta["relMeLinks"] = len(rel_me_links)
     if not url.startswith("https://"):
         r.findings.append(Finding(
             id="web-http", kind="domain", severity="low", platform="Personal Website",
@@ -522,6 +559,28 @@ def rdap(ctx: Ctx, domain: str) -> SourceResult:
     r = SourceResult("Domain registration (RDAP)", domain)
     pres, data = ctx.f.get_json(f"https://rdap.org/domain/{urllib.parse.quote(domain)}", accept="application/rdap+json, application/json")
     r.status, r.detail = _status_from_fetch(pres)
+    if (r.status != S_OK or not isinstance(data, dict)) and isinstance(ctx.f, Fetcher):
+        # Optional MIT fallback via whoisit when direct rdap.org lookup fails
+        try:
+            import whoisit  # type: ignore
+
+            if not whoisit.is_bootstrapped():
+                whoisit.bootstrap()
+            wdata = whoisit.domain(domain)
+            if isinstance(wdata, dict):
+                r.status, r.detail = S_OK, ""
+                r.meta.update(found=True, registered=str(wdata.get("registration_date") or "")[:10] or None,
+                              registrantExposed=bool((wdata.get("entities") or {}).get("registrant")), via="whoisit")
+                if (wdata.get("entities") or {}).get("registrant"):
+                    r.findings.append(Finding(
+                        id="rdap-registrant", kind="domain", severity="medium", platform="Domain registration",
+                        title=f"{domain} appears to list registrant details publicly",
+                        why="Public domain records can include a name, address or email. Many registrars hide these by default.",
+                        fix="Enable WHOIS/RDAP privacy at your registrar (usually free).",
+                        source_url=f"https://rdap.org/domain/{domain}"))
+                return r
+        except Exception:
+            pass
     if r.status != S_OK or not isinstance(data, dict):
         return r
     reg = next((e.get("eventDate", "")[:10] for e in data.get("events", []) if e.get("eventAction") == "registration"), "")

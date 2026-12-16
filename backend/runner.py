@@ -205,6 +205,7 @@ def execute_zero_input_sweep(
         redactor = PiiRedactor(self_names=self_names, self_handles=seed_handles)
 
         collected_snippets: List[Dict[str, Any]] = list(harvest.get("_localSnippets") or [])
+        local_exif_findings: List[det.Finding] = []
         for arch in harvest["archives"][:2]:
             try:
                 sc = scrub_local_source(
@@ -218,17 +219,53 @@ def execute_zero_input_sweep(
                 data = sc.to_dict()
                 collected_snippets.extend(data["outboundPayload"]["snippets"])
                 scrub_telemetry_list.append(data["telemetry"])
+                for ef in data.get("exifFindings") or []:
+                    local_exif_findings.append(
+                        det.Finding(
+                            id=ef["id"],
+                            kind=ef["kind"],
+                            severity=ef["severity"],
+                            platform=ef["platform"],
+                            title=ef["title"],
+                            why=ef["why"],
+                            fix=ef["fix"],
+                            excerpt=ef.get("excerpt", ""),
+                            source_url=ef.get("sourceUrl", ""),
+                            verdict=ef.get("verdict", "Gradual Review / Archive"),
+                        )
+                    )
                 t = data["telemetry"]
+                exif_note = f", {t['exifGpsLeaksDetected']} EXIF GPS leak(s)" if t.get("exifGpsLeaksDetected") else ""
                 emit(
                     "LOCAL_ARCHIVE",
                     "ok",
                     f"Scrubbed {arch['name']}: {t['filesExtracted']} file(s), "
-                    f"{t['dmsDiscardedLocally']} DM(s) dropped, {t['piiRedaction']['totalRedactions']} PII redacted",
+                    f"{t['dmsDiscardedLocally']} DM(s) dropped, {t['piiRedaction']['totalRedactions']} PII redacted{exif_note}",
                     24,
                     "PHASE 1: LOCAL (NO NETWORK)",
                 )
             except Exception as exc:
                 emit("LOCAL_ARCHIVE", "warn", f"Skipped {arch['name']}: {exc}", 24, "PHASE 1: LOCAL (NO NETWORK)")
+
+        # Scan local authored git repos offline with gitleaks (MIT) / detect-secrets (Apache-2.0)
+        local_git_secret_findings: List[det.Finding] = []
+        for repo in (harvest.get("localRepos") or [])[:4]:
+            rpath = repo.get("path")
+            if rpath:
+                try:
+                    local_git_secret_findings.extend(
+                        det.scan_git_repo_secrets(rpath, platform=f"Local Git ({repo.get('name', 'repo')})")
+                    )
+                except Exception:
+                    pass
+        if local_git_secret_findings:
+            emit(
+                "LOCAL_GIT_SECRETS",
+                "warn",
+                f"Detected {len(local_git_secret_findings)} secret(s) in local git history (redacted)",
+                28,
+                "Step 1: Local Read (Offline)",
+            )
 
         signals = {**harvest["inferredSignals"], **(signal_overrides or {})}
         primary_lens = target_lenses[0]
@@ -243,6 +280,9 @@ def execute_zero_input_sweep(
             repos=harvest.get("localRepos") or [],
             snippets=collected_snippets,
         )
+        me_local = graph.nodes[onto.nid("Person", "self")]
+        for f in local_exif_findings + local_git_secret_findings:
+            onto._attach_finding(graph, me_local, f, phase=onto.PHASE_LOCAL)
         facts = onto.analyze(graph)
         pub_inv = onto.extract_public_inventory(graph)
         emit(
@@ -291,7 +331,8 @@ def execute_zero_input_sweep(
             rep["phase"] = "local"
             rep["publicFootprint"] = pub_inv
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=local_findings, facts=facts,
-                                             coverage=None, external_checked=False, accounts=handles_list))
+                                             coverage=None, external_checked=False, accounts=handles_list,
+                                             region=norm_region))
             save_report(rep)
             local_reports_by_lens[lens] = rep
             local_report_ids[lens] = rep["scanId"]
@@ -406,6 +447,23 @@ def execute_zero_input_sweep(
         known = {(h["platform"], h["handle"].lower()) for h in handles_list} | rejected
         possible_profiles = [pp for pp in (coverage.get("possibleProfiles") or [])
                              if (prof.norm_platform(str(pp.get("platform", ""))), str(pp.get("target", "")).lstrip("@").lower()) not in known]
+        # Optional WhatsMyName (CC BY-SA 4.0 runtime-cached data, rate-limited through ctx.f)
+        try:
+            from .. import adapters as _adapters
+
+            if _adapters.wmn_cache_path().is_file() and seeds["handles"]:
+                primary_handle = seeds["handles"][0]["handle"]
+                already = {h["platform"] for h in seeds["handles"]} | {"github", "hackernews", "reddit", "bluesky", "mastodon"}
+                wmn_hits = _adapters.check_wmn_candidates(
+                    ctx, primary_handle, already_checked_platforms=already, max_sites=12
+                )
+                for hit in wmn_hits:
+                    key = (prof.norm_platform(str(hit.get("platform", ""))), str(hit.get("target", "")).lstrip("@").lower())
+                    if key not in known:
+                        known.add(key)
+                        possible_profiles.append(hit)
+        except Exception:
+            pass
         network_stats["requests"] = active_fetcher.stats["requests"]
         network_stats["cacheHits"] = active_fetcher.stats["cache_hits"]
 
@@ -531,7 +589,8 @@ def execute_zero_input_sweep(
                 {"platform": c["platform"], "target": f"@{c['handle']}", "url": prof.profile_url(c["platform"], c["handle"]) or "",
                  "reason": c.get("reason", "")} for c in candidates]
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=all_findings, facts=facts,
-                                             coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list))
+                                             coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list,
+                                             region=norm_region))
             save_report(rep)
             reports_by_lens[lens] = rep
             report_ids[lens] = rep["scanId"]
@@ -561,7 +620,7 @@ def execute_zero_input_sweep(
                 r0 = (reports_by_lens.get(lk) or {}).get("readout") or {}
                 sheet = steer.fact_sheet(intended_signal=signals.get(lk) or primary_signal, accounts=handles_list,
                                          facts=facts, fixes=r0.get("fixFirst") or [], working=r0.get("working") or [],
-                                         lens=lk, connectable=r0.get("connectable") or [])
+                                         lens=lk, connectable=r0.get("connectable") or [], region=norm_region)
                 one = steer.audience_reads(sheet, [lk])
                 if not one.get("ok"):
                     res = one

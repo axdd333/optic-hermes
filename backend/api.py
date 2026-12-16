@@ -15,11 +15,13 @@ from fastapi import APIRouter, Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+from .. import adapters
 from .. import identity as prof
 from .. import steering as steer
 from ..analyzer import render_markdown_dossier
 from ..harvester import harvest_hermes_scope
 from ..lenses import EXPORT_GUIDES, LENSES
+from ..netutil import make_default_fetcher
 from ..schemas import COMPLIANCE_NOTICE, normalize_lens
 from ..storage import list_reports, list_sessions, load_report, wipe_all_data
 from .runner import hydrate_job_reports, start_zero_input_job
@@ -46,7 +48,27 @@ def _scope_view(harvest: Dict[str, Any], extra: List[str]) -> Dict[str, Any]:
 
 @router.get("/health")
 def get_health() -> Dict[str, Any]:
-    return {"ok": True, "service": "optic-backend", "version": VERSION, "steering": steer.steering_status()}
+    return {
+        "ok": True,
+        "service": "optic-backend",
+        "version": VERSION,
+        "steering": steer.steering_status(),
+        "adapters": adapters.capabilities(),
+    }
+
+
+@router.get("/adapters")
+def get_adapters() -> Dict[str, Any]:
+    return {"ok": True, "adapters": adapters.capabilities()}
+
+
+@router.post("/adapters/wmn/sync")
+def post_sync_wmn() -> Dict[str, Any]:
+    """Download WhatsMyName wmn-data.json (CC BY-SA 4.0) into Optic's local data directory."""
+    res = adapters.sync_wmn_dataset(make_default_fetcher())
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=res.get("error") or "Failed to fetch WhatsMyName dataset.")
+    return res
 
 
 @router.get("/scope")
@@ -108,6 +130,7 @@ def get_overview() -> Dict[str, Any]:
         "exportGuides": EXPORT_GUIDES,
         "complianceNotice": COMPLIANCE_NOTICE,
         "steering": steer.steering_status(),
+        "adapters": adapters.capabilities(),
         "scope": _scope_view(harvest_hermes_scope(extra_roots=extra), extra),
         "profile": prof.load(),
         "latestJob": hydrate_job_reports(jobs[0]) if jobs else None,

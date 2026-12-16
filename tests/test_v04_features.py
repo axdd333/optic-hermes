@@ -462,3 +462,169 @@ def test_trim_complete_sentence_cleans_dangling_list_markers():
     assert cleaned2 == "First sentence is complete."
 
 
+def test_desktop_ui_removes_background_toggle_and_wires_controls():
+    src = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "Desk: Optic" not in src
+    assert "r95-desk-teal" not in src
+    assert "setDeskTheme" not in src
+    assert "age_18_affirmed: age18" in src
+    assert "first_party_consent: firstParty" in src
+    assert "probe_public_urls: runExternal" in src
+
+
+def test_consent_offline_and_region_controls_work_end_to_end():
+    runner = mod("backend.runner")
+    steer = mod("steering")
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="india",
+            age_18_affirmed=False,
+            first_party_consent=True,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="us",
+            age_18_affirmed=True,
+            first_party_consent=False,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    out = runner.execute_zero_input_sweep(
+        lenses=["career"],
+        region="india",
+        age_18_affirmed=True,
+        first_party_consent=True,
+        probe_public_urls=False,
+        use_steering=False,
+    )
+    assert out["phaseStates"]["external"]["status"] == "skipped"
+    rep = out["reportsByLens"]["career"]
+    assert rep["region"] == "india"
+    assert rep["readout"]["region"] == "india"
+    assert "Hinglish" in rep["readout"]["regionNote"]
+    assert "Only your local files were checked" in rep["readout"]["headline"]
+
+    sheet = steer.fact_sheet(
+        intended_signal="Backend engineer",
+        accounts=[],
+        facts={"signalSupport": {"demonstratedTopics": ["Rust"]}},
+        fixes=[],
+        working=["Shipped Rust tools"],
+        lens="career",
+        region="india",
+    )
+    assert "Context: India" in sheet
+
+
+def test_pillow_exif_gps_detector_flags_location_without_copying_coords(tmp_path):
+    import io
+    import zipfile
+    from PIL import Image
+
+    det = mod("detectors")
+    scrubber = mod("scrubber")
+
+    img = Image.new("RGB", (8, 8), color=(120, 140, 160))
+    exif = img.getexif()
+    exif[271] = "TestCam"
+    exif[34853] = {1: "N", 2: (37.0, 46.0, 0.0), 3: "W", 4: (122.0, 25.0, 0.0)}
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+    jpeg_bytes = buf.getvalue()
+
+    findings = det.detect_exif_gps_bytes(jpeg_bytes, rel_path="media/photo_01.jpg", platform="Instagram")
+    assert len(findings) == 1
+    assert findings[0].kind == "location"
+    assert findings[0].excerpt == ""
+    assert "photo_01.jpg" in findings[0].title
+
+    zpath = tmp_path / "archive.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("media/photo_01.jpg", jpeg_bytes)
+        zf.writestr("posts.txt", "Shipped a new distributed cache in Rust today.")
+    res = scrubber.scrub_local_source(str(zpath)).to_dict()
+    assert res["telemetry"]["exifGpsLeaksDetected"] == 1
+    assert len(res["exifFindings"]) == 1
+
+
+def test_networkx_graph_metrics_and_adapters_capabilities():
+    onto = mod("ontology")
+    adapters = mod("adapters")
+
+    caps = adapters.capabilities()
+    assert caps["pillow"]["available"] is True
+    assert caps["networkx"]["available"] is True
+    assert caps["whatsmyname"]["license"].startswith("CC BY-SA")
+
+    g = onto.FootprintGraph()
+    me = g.node("Person", "Me", key="self")
+    a = g.node("Identity", "Bluesky @mona", key="bluesky:mona", props={"platform": "bluesky", "handle": "mona"})
+    b = g.node("Identity", "GitHub @mona", key="github:mona", props={"platform": "github", "handle": "mona"})
+    c = g.node("Surface", "mona.dev", key="website:mona.dev")
+    g.edge(me, "owns", a)
+    g.edge(me, "owns", b)
+    g.edge(a, "same_handle", b)
+    g.edge(b, "links_to", c)
+    f = mod("detectors").Finding(
+        id="em-1", kind="email_exposure", severity="high", platform="Personal Website",
+        title="Plain-text email exposed on mona.dev", why="test", fix="test"
+    )
+    onto._attach_finding(g, c, f, phase=onto.PHASE_EXTERNAL)
+    facts = onto.analyze(g)
+    assert facts["graphMetrics"]["engine"] == "networkx"
+    assert facts["graphMetrics"]["hubSurface"] is not None
+    assert len(facts["exposureChains"]) >= 1
+
+
+def test_wmn_candidate_checker_uses_optic_fetcher_and_skips_known(tmp_path):
+    adapters = mod("adapters")
+    sources = mod("sources")
+    scrubber = mod("scrubber")
+    netutil = mod("netutil")
+
+    wmn_file = tmp_path / "wmn-data.json"
+    wmn_file.write_text(json.dumps({
+        "sites": [
+            {
+                "name": "DevTo",
+                "cat": "coding",
+                "uri_check": "https://dev.to/{account}",
+                "uri_pretty": "https://dev.to/{account}",
+                "e_code": 200,
+                "e_string": "Joined on",
+                "m_string": "Page not found",
+                "valid": True,
+            },
+            {
+                "name": "GitHub",
+                "cat": "coding",
+                "uri_check": "https://github.com/{account}",
+                "e_code": 200,
+                "e_string": "repositories",
+                "valid": True,
+            },
+        ]
+    }), encoding="utf-8")
+
+    class FakeFetcher:
+        def get(self, url, **kwargs):
+            return netutil.FetchResult(status="ok", url=url, http_status=200, body=b"<html>Joined on 2024</html>")
+
+    ctx = sources.Ctx(FakeFetcher(), scrubber.PiiRedactor())
+    hits = adapters.check_wmn_candidates(
+        ctx, "octocat", already_checked_platforms={"github"}, max_sites=5, wmn_path=wmn_file
+    )
+    assert len(hits) == 1
+    assert hits[0]["platform"] == "DevTo"
+    assert hits[0]["url"] == "https://dev.to/octocat"
+
+
+
+

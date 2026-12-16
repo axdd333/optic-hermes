@@ -154,7 +154,20 @@ def _read_docx_text(path: Path) -> str:
 
 
 def _read_pdf_text(path: Path) -> str:
-    """Best-effort local PDF text extraction (pypdf/pymupdf if available, else raw text fallback)."""
+    """Best-effort local PDF text extraction (pdfplumber MIT first, then pypdf/pymupdf, else raw fallback)."""
+    try:
+        import pdfplumber  # type: ignore
+
+        chunks = []
+        with pdfplumber.open(str(path)) as pdf:
+            for page in pdf.pages[:8]:
+                t = page.extract_text(layout=False) or ""
+                if t.strip():
+                    chunks.append(t.strip())
+        if chunks:
+            return "\n\n".join(chunks)[:15000]
+    except Exception:
+        pass
     for mod_name in ("pypdf", "PyPDF2"):
         try:
             mod = __import__(mod_name)

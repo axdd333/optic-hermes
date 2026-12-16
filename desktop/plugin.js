@@ -64,7 +64,6 @@ const REACT95_CSS = `
   --r95-progress: #060084;
   --r95-green: #008000;
   --r95-desk-optic: #a5a5d3;
-  --r95-desk-teal: #008080;
   --r95-font: "MS Sans Serif", "IBM Plex Mono", Tahoma, ui-sans-serif, system-ui, sans-serif;
   --r95-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
 
@@ -77,7 +76,6 @@ const REACT95_CSS = `
   box-sizing: border-box;
 }
 #optic-r95.r95-desk-optic { background: var(--r95-desk-optic); }
-#optic-r95.r95-desk-teal { background: var(--r95-desk-teal); }
 #optic-r95 *, #optic-r95 *::before, #optic-r95 *::after {
   box-sizing: border-box;
   border-radius: 0 !important;
@@ -543,9 +541,9 @@ function OpticReact95App({ ctx }) {
   const qc = useQueryClient()
   const rest = ctx && typeof ctx.rest === 'function' ? ctx.rest : null
 
-  const [deskTheme, setDeskTheme] = useState('optic') // 'optic' (#a5a5d3) | 'teal' (#008080)
   const [activeTab, setActiveTab] = useState('career') // career | founder | visa | shadow | privacy_sources | activity | folders
   const [region, setRegion] = useState('global')
+  const [regionTouched, setRegionTouched] = useState(false)
   const [age18, setAge18] = useState(true)
   const [firstParty, setFirstParty] = useState(true)
   const [runExternal, setRunExternal] = useState(true)
@@ -559,6 +557,7 @@ function OpticReact95App({ ctx }) {
   const [newScopePath, setNewScopePath] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const [answered, setAnswered] = useState({})
+  const [syncingWmn, setSyncingWmn] = useState(false)
 
   const [activeJobId, setActiveJobId] = useState(null)
   const [jobState, setJobState] = useState(null)
@@ -579,10 +578,19 @@ function OpticReact95App({ ctx }) {
   }, [confirmClear])
 
   const scope = overviewQuery.data?.scope || null
+  const adapters = overviewQuery.data?.adapters || {}
   const savedProfile = overviewQuery.data?.profile || null
   const savedReports = overviewQuery.data?.reports || []
   const latestSavedJob = overviewQuery.data?.latestJob || null
   const effectiveJob = jobState || latestSavedJob || null
+
+  useEffect(() => {
+    if (regionTouched) return
+    const savedRegion = latestSavedJob?.region
+    if (savedRegion === 'global' || savedRegion === 'us' || savedRegion === 'india') {
+      setRegion(savedRegion)
+    }
+  }, [latestSavedJob?.region, regionTouched])
 
   // Poll active background audit job until complete
   useEffect(() => {
@@ -671,11 +679,23 @@ function OpticReact95App({ ctx }) {
       status: effectiveJob?.purgeReceipt?.verified ? 'done' : 'pending',
       detail: 'Clears temporary copies before going online; keeps only public handles & links'
     },
-    external: {
-      status: effectiveJob?.coverage ? 'done' : 'pending',
-      detail: 'Checks open public web sources & drafts audience first-impression reads'
-    }
+    external: runExternal
+      ? {
+          status: effectiveJob?.coverage ? 'done' : 'pending',
+          detail: 'Checks open public web sources & drafts audience first-impression reads'
+        }
+      : {
+          status: 'skipped',
+          detail: 'Skipped (offline mode — only local files will be checked)'
+        }
   }
+  const displayExternalPhase =
+    !isRunning && !runExternal
+      ? {
+          status: 'skipped',
+          detail: 'Skipped (offline mode — only local files will be checked)'
+        }
+      : phaseStates.external
   const purgeReceipt = effectiveJob?.purgeReceipt || null
   const coverage = effectiveJob?.coverage || null
   const ontologyFacts = effectiveJob?.ontologyFacts || null
@@ -735,8 +755,8 @@ function OpticReact95App({ ctx }) {
         method: 'POST',
         body: {
           region,
-          age_18_affirmed: true,
-          first_party_consent: true,
+          age_18_affirmed: age18,
+          first_party_consent: firstParty,
           handles: extraHandles.trim() || undefined,
           website_url: extraWebsite.trim() || undefined,
           emails: extraEmails.trim() || undefined,
@@ -767,6 +787,21 @@ function OpticReact95App({ ctx }) {
       setNotice('Added folder to Optic allowed list.')
     } catch (e) {
       setErrorMsg(e?.message || String(e))
+    }
+  }
+
+  async function handleSyncWmn() {
+    if (!rest || syncingWmn) return
+    setSyncingWmn(true)
+    setErrorMsg('')
+    try {
+      const res = await rest('/adapters/wmn/sync', { method: 'POST', body: {} })
+      await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
+      setNotice(`Synced WhatsMyName rules (${res?.sites || 0} sites cached locally · CC BY-SA 4.0).`)
+    } catch (e) {
+      setErrorMsg(e?.message || String(e))
+    } finally {
+      setSyncingWmn(false)
     }
   }
 
@@ -842,7 +877,7 @@ function OpticReact95App({ ctx }) {
 
   return jsxs('div', {
     id: 'optic-r95',
-    className: deskTheme === 'teal' ? 'r95-desk-teal' : 'r95-desk-optic',
+    className: 'r95-desk-optic',
     children: [
       jsx('style', { children: REACT95_CSS }),
 
@@ -859,13 +894,6 @@ function OpticReact95App({ ctx }) {
               jsxs('div', {
                 className: 'r95-title-controls',
                 children: [
-                  jsx('button', {
-                    type: 'button',
-                    className: 'r95-win-ctrl',
-                    title: 'Switch background theme',
-                    onClick: () => setDeskTheme(deskTheme === 'optic' ? 'teal' : 'optic'),
-                    children: '_'
-                  }),
                   jsx('button', {
                     type: 'button',
                     className: 'r95-win-ctrl',
@@ -895,11 +923,19 @@ function OpticReact95App({ ctx }) {
                   jsx('button', {
                     type: 'button',
                     className: 'r95-btn r95-btn--green',
-                    disabled: isRunning,
+                    disabled: isRunning || !age18 || !firstParty,
+                    title:
+                      !age18 || !firstParty
+                        ? 'Confirm both "I am 18+" and "Auditing myself only" to run an audit'
+                        : runExternal
+                          ? 'Run local + public web audit'
+                          : 'Run offline local-only audit',
                     onClick: handleStartAudit,
                     children: isRunning
                       ? `Auditing (${jobState?.progress || 10}%)...`
-                      : '\u25B6 Run Audit'
+                      : runExternal
+                        ? '\u25B6 Run Audit'
+                        : '\u25B6 Run Offline Audit'
                   }),
                   jsx('button', {
                     type: 'button',
@@ -918,12 +954,6 @@ function OpticReact95App({ ctx }) {
               jsxs('div', {
                 style: { display: 'flex', gap: 6, alignItems: 'center' },
                 children: [
-                  jsx('button', {
-                    type: 'button',
-                    className: 'r95-btn',
-                    onClick: () => setDeskTheme(deskTheme === 'optic' ? 'teal' : 'optic'),
-                    children: deskTheme === 'optic' ? 'Desk: Optic' : 'Desk: Win95'
-                  }),
                   jsx('button', {
                     type: 'button',
                     className: confirmClear ? 'r95-btn r95-btn--danger' : 'r95-btn',
@@ -991,7 +1021,7 @@ function OpticReact95App({ ctx }) {
                         ]
                       }),
                       jsxs('div', {
-                        className: `r95-phase-card ${phaseStates.external?.status || 'pending'}`,
+                        className: `r95-phase-card ${displayExternalPhase?.status || 'pending'}`,
                         children: [
                           jsxs('div', {
                             style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 },
@@ -999,15 +1029,15 @@ function OpticReact95App({ ctx }) {
                               jsx('strong', { style: { fontSize: 12 }, children: '3. Public Check' }),
                               jsx('span', {
                                 className: 'r95-badge',
-                                style: phaseBadgeStyle(phaseStates.external?.status),
-                                children: phaseBadgeLabel(phaseStates.external?.status, 'Next')
+                                style: phaseBadgeStyle(displayExternalPhase?.status),
+                                children: phaseBadgeLabel(displayExternalPhase?.status, 'Next')
                               })
                             ]
                           }),
                           jsx('div', {
                             style: { fontSize: 11, color: '#333' },
                             children:
-                              phaseStates.external?.detail ||
+                              displayExternalPhase?.detail ||
                               'Checks open public sources and summarizes how each audience reads you.'
                           })
                         ]
@@ -1072,7 +1102,16 @@ function OpticReact95App({ ctx }) {
                         children: [
                           jsxs('label', {
                             className: 'r95-check',
-                            onClick: () => setAge18(!age18),
+                            role: 'checkbox',
+                            tabIndex: 0,
+                            'aria-checked': age18,
+                            onClick: () => setAge18(v => !v),
+                            onKeyDown: e => {
+                              if (e.key === ' ' || e.key === 'Enter') {
+                                e.preventDefault()
+                                setAge18(v => !v)
+                              }
+                            },
                             children: [
                               jsx('span', { className: 'r95-checkbox-box', children: age18 ? '\u2713' : '' }),
                               jsx('span', { children: 'I am 18+' })
@@ -1080,7 +1119,16 @@ function OpticReact95App({ ctx }) {
                           }),
                           jsxs('label', {
                             className: 'r95-check',
-                            onClick: () => setFirstParty(!firstParty),
+                            role: 'checkbox',
+                            tabIndex: 0,
+                            'aria-checked': firstParty,
+                            onClick: () => setFirstParty(v => !v),
+                            onKeyDown: e => {
+                              if (e.key === ' ' || e.key === 'Enter') {
+                                e.preventDefault()
+                                setFirstParty(v => !v)
+                              }
+                            },
                             children: [
                               jsx('span', { className: 'r95-checkbox-box', children: firstParty ? '\u2713' : '' }),
                               jsx('span', { children: 'Auditing myself only' })
@@ -1088,7 +1136,17 @@ function OpticReact95App({ ctx }) {
                           }),
                           jsxs('label', {
                             className: 'r95-check',
-                            onClick: () => setRunExternal(!runExternal),
+                            role: 'checkbox',
+                            tabIndex: 0,
+                            'aria-checked': runExternal,
+                            title: 'When checked, Optic checks your confirmed public profiles on open web sources after local cleanup. Uncheck for 100% offline local-only audit.',
+                            onClick: () => setRunExternal(v => !v),
+                            onKeyDown: e => {
+                              if (e.key === ' ' || e.key === 'Enter') {
+                                e.preventDefault()
+                                setRunExternal(v => !v)
+                              }
+                            },
                             children: [
                               jsx('span', { className: 'r95-checkbox-box', children: runExternal ? '\u2713' : '' }),
                               jsx('span', { children: 'Check public web sources' })
@@ -1101,22 +1159,27 @@ function OpticReact95App({ ctx }) {
                         children: [
                           jsx('span', { children: 'Context:' }),
                           [
-                            ['global', 'Global'],
-                            ['us', 'US'],
-                            ['india', 'India']
-                          ].map(([rId, rLabel]) =>
+                            ['global', 'Global', 'Cross-border English & international audience calibration'],
+                            ['us', 'US', 'U.S. recruiter/ATS expectations & American idiom calibration'],
+                            ['india', 'India', 'Indian English/Hinglish banter & India-to-US corridor calibration']
+                          ].map(([rId, rLabel, rTip]) =>
                             jsx(
                               'button',
                               {
                                 type: 'button',
                                 className: 'r95-btn',
+                                'aria-pressed': region === rId,
+                                title: rTip,
                                 style: {
                                   minHeight: 22,
                                   padding: '1px 8px',
                                   background: region === rId ? '#060084' : undefined,
                                   color: region === rId ? '#fff' : undefined
                                 },
-                                onClick: () => setRegion(rId),
+                                onClick: () => {
+                                  setRegionTouched(true)
+                                  setRegion(rId)
+                                },
                                 children: rLabel
                               },
                               rId
@@ -1126,6 +1189,16 @@ function OpticReact95App({ ctx }) {
                       })
                     ]
                   }),
+                  (!age18 || !firstParty) &&
+                    jsx('div', {
+                      style: {
+                        marginTop: 6,
+                        fontSize: 11,
+                        color: '#7a0000',
+                        fontWeight: 700
+                      },
+                      children: 'Optic is strictly 18+ and first-party self-audit only. Check both boxes above to run an audit.'
+                    }),
 
                   /* Optional inputs drawer (collapsed by default) */
                   showOptions &&
@@ -1831,6 +1904,80 @@ function OpticReact95App({ ctx }) {
                                   }),
                                   jsx('div', { style: { fontSize: 11, color: '#333', marginTop: 4 }, children: 'Same username as one of your accounts. Optic only checks accounts you confirm.' })
                                 ]
+                              }),
+                            Object.keys(adapters).length > 0 &&
+                              jsxs('fieldset', {
+                                className: 'r95-group',
+                                children: [
+                                  jsx('legend', { children: 'Local Engines & Optional Adapters' }),
+                                  jsxs('div', {
+                                    className: 'r95-well',
+                                    style: { fontSize: 11, display: 'grid', gap: 6 },
+                                    children: [
+                                      jsx('div', {
+                                        style: {
+                                          display: 'grid',
+                                          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                                          gap: 6
+                                        },
+                                        children: Object.entries(adapters).map(([key, info]) =>
+                                          jsxs(
+                                            'div',
+                                            {
+                                              style: {
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                gap: 6,
+                                                padding: '3px 6px',
+                                                background: info?.available ? '#eef8ee' : '#f3f3f3',
+                                                border: '1px solid #bdbdbd'
+                                              },
+                                              title: `${info?.role || ''} (${info?.license || ''})`,
+                                              children: [
+                                                jsxs('span', {
+                                                  children: [
+                                                    jsx('strong', { children: key }),
+                                                    ' · ',
+                                                    info?.role || ''
+                                                  ]
+                                                }),
+                                                jsx('span', {
+                                                  className: 'r95-badge',
+                                                  style: info?.available
+                                                    ? { background: '#008000', color: '#fff' }
+                                                    : { background: '#848584', color: '#fff' },
+                                                  children: info?.available ? 'Active' : 'Optional'
+                                                })
+                                              ]
+                                            },
+                                            key
+                                          )
+                                        )
+                                      }),
+                                      jsxs('div', {
+                                        style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 },
+                                        children: [
+                                          jsx('button', {
+                                            type: 'button',
+                                            className: 'r95-btn',
+                                            disabled: syncingWmn,
+                                            onClick: handleSyncWmn,
+                                            children: syncingWmn
+                                              ? 'Syncing WhatsMyName...'
+                                              : adapters?.whatsmyname?.available
+                                                ? 'Refresh WhatsMyName Rules'
+                                                : 'Download WhatsMyName Rules (600+ sites)'
+                                          }),
+                                          jsx('span', {
+                                            style: { color: '#444' },
+                                            children: 'Optional CC BY-SA 4.0 site list cached locally; checked with Optic rate limits.'
+                                          })
+                                        ]
+                                      })
+                                    ]
+                                  })
+                                ]
                               })
                           ]
                         }),
@@ -1971,7 +2118,7 @@ function OpticReact95App({ ctx }) {
               }),
               jsx('div', {
                 className: 'r95-status-pane',
-                children: 'Local-first · 18+ self-audit only'
+                children: `Context: ${region === 'us' ? 'US' : region === 'india' ? 'India' : 'Global'} · ${runExternal ? 'Local + Public' : 'Offline only'} · 18+ self-audit`
               })
             ]
           })

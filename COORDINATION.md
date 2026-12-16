@@ -34,8 +34,8 @@ Existing files (small hooks only; no renames and no reformatting):
 - `readout.py` — known-for line and remediation section
 - `backend/runner.py` — calls `integrations.enrich`, accepts `hibp_password`, and returns `draftCheck` from `/simulate`
 - `steering.py` — optional local backends
-- `__init__.py` — those fields in the compact tool result
-- `desktop/plugin.js` — compact Windows 95 UI, setup wizard, footprint map and remediation block
+- `__init__.py` — those fields in the compact tool result; `hermes optic setup` and `run` open the terminal scene
+- `desktop/plugin.js` — compact Windows 95 UI, setup wizard (with its animated pixel monitor), footprint map and remediation block
 - `plugin.yaml` — version 1.0.0
 
 New files:
@@ -44,6 +44,7 @@ New files:
 - `third_party/` (includes `third_party/copyleft/`)
 - `tests/test_integrations.py`
 - `backend/draft_check.py` and `tests/test_draft_check.py` (Test a Draft)
+- `cli_scene.py` and `tests/test_cli_scene.py` (the carpet scene for `hermes optic setup`; stdlib only, plain lines when not a terminal)
 - `desktop/preview/` (browser preview against the real backend)
 - `requirements.txt`
 - `THIRD_PARTY.md`

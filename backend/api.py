@@ -22,10 +22,19 @@ from ..harvester import harvest_hermes_scope
 from ..lenses import EXPORT_GUIDES, LENSES
 from ..schemas import COMPLIANCE_NOTICE, normalize_lens
 from ..storage import list_reports, list_sessions, load_report, wipe_all_data
-from .runner import hydrate_job_reports, start_zero_input_job
-from .store import add_scope_path, get_extra_scope_paths, get_job, list_jobs, remove_scope_path
+from .runner import compute_drift_by_lens, hydrate_job_reports, simulate_what_if, start_zero_input_job
+from .store import (
+    add_scope_path,
+    clear_resolutions,
+    get_extra_scope_paths,
+    get_job,
+    get_resolutions,
+    list_jobs,
+    remove_scope_path,
+    set_resolution,
+)
 
-VERSION = "0.5.1"
+VERSION = "1.0.0"
 router = APIRouter()
 
 
@@ -110,11 +119,65 @@ def get_overview() -> Dict[str, Any]:
         "steering": steer.steering_status(),
         "scope": _scope_view(harvest_hermes_scope(extra_roots=extra), extra),
         "profile": prof.load(),
+        "resolutions": get_resolutions(),
+        "driftByLens": compute_drift_by_lens(jobs),
         "latestJob": hydrate_job_reports(jobs[0]) if jobs else None,
         "jobs": jobs,
         "sessions": list_sessions(limit=20),
         "reports": list_reports(limit=30),
     }
+
+
+@router.get("/resolutions")
+def api_get_resolutions() -> Dict[str, Any]:
+    return {"ok": True, "resolutions": get_resolutions()}
+
+
+@router.post("/resolutions")
+def api_post_resolution(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    key = str(body.get("finding_key") or "").strip()
+    status = str(body.get("status") or "open").strip().lower()
+    title = str(body.get("title") or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Provide 'finding_key'.")
+    if status not in ("fixed", "ignored", "open", "reset"):
+        raise HTTPException(status_code=400, detail="Status must be fixed, ignored, or open.")
+    return {"ok": True, "resolutions": set_resolution(key, status, title)}
+
+
+@router.post("/simulate")
+def api_post_simulate(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    try:
+        return simulate_what_if(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/actions/strip-exif")
+def api_post_strip_exif(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """Create a GPS/EXIF-free copy (`<name>_clean.<ext>`) of a local image inside allowed scope roots."""
+    raw_path = str(body.get("path") or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="Provide 'path'.")
+    target = Path(raw_path).expanduser().resolve()
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Image file not found: {target}")
+    extra = get_extra_scope_paths()
+    allowed = [Path(r["path"]).expanduser().resolve() for r in harvest_hermes_scope(extra_roots=extra).get("allowedRoots") or [] if r.get("path")]
+    if not any(target == root or root in target.parents for root in allowed):
+        raise HTTPException(status_code=403, detail="Image is outside Optic's allowed folders.")
+    try:
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(target) as img:
+            transposed = ImageOps.exif_transpose(img)
+            clean = Image.new(transposed.mode, transposed.size)
+            clean.putdata(list(transposed.getdata()))
+            out_path = target.with_name(f"{target.stem}_clean{target.suffix}")
+            clean.save(out_path)
+        return {"ok": True, "cleanPath": str(out_path)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not strip EXIF metadata: {exc}")
 
 
 @router.post("/jobs/auto")
@@ -194,6 +257,7 @@ def get_report(scan_id: str) -> Dict[str, Any]:
 
 @router.post("/wipe")
 def post_wipe() -> Dict[str, Any]:
+    clear_resolutions()
     return {"ok": True, **wipe_all_data()}
 
 

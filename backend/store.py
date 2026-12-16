@@ -76,6 +76,13 @@ def _connect() -> Iterator[sqlite3.Connection]:
                 path TEXT PRIMARY KEY,
                 added_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS finding_resolutions (
+                finding_key TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
             """
         )
         # Safe in-place migration for existing v0.3 optic.db tables
@@ -266,3 +273,51 @@ def remove_scope_path(path: str) -> List[str]:
         with _connect() as conn:
             conn.execute("DELETE FROM scope_paths WHERE path = ?", (path,))
     return get_extra_scope_paths()
+
+
+def get_resolutions() -> Dict[str, Dict[str, Any]]:
+    with _DB_LOCK:
+        with _connect() as conn:
+            rows = conn.execute(
+                "SELECT finding_key, status, title, updated_at FROM finding_resolutions ORDER BY updated_at DESC"
+            ).fetchall()
+            return {
+                r["finding_key"]: {
+                    "key": r["finding_key"],
+                    "status": r["status"],
+                    "title": r["title"],
+                    "updatedAt": r["updated_at"],
+                }
+                for r in rows
+            }
+
+
+def set_resolution(finding_key: str, status: str, title: str = "") -> Dict[str, Dict[str, Any]]:
+    key = str(finding_key or "").strip()[:160]
+    norm_status = str(status or "open").strip().lower()
+    if not key:
+        return get_resolutions()
+    with _DB_LOCK:
+        with _connect() as conn:
+            if norm_status in ("open", "reset", "active", ""):
+                conn.execute("DELETE FROM finding_resolutions WHERE finding_key = ?", (key,))
+            elif norm_status in ("fixed", "ignored"):
+                conn.execute(
+                    """
+                    INSERT INTO finding_resolutions (finding_key, status, title, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(finding_key) DO UPDATE SET
+                        status = excluded.status,
+                        title = CASE WHEN excluded.title != '' THEN excluded.title ELSE finding_resolutions.title END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, norm_status, str(title or "")[:240], now_iso()),
+                )
+    return get_resolutions()
+
+
+def clear_resolutions() -> None:
+    with _DB_LOCK:
+        with _connect() as conn:
+            conn.execute("DELETE FROM finding_resolutions")
+

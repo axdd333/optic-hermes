@@ -462,3 +462,142 @@ def test_trim_complete_sentence_cleans_dangling_list_markers():
     assert cleaned2 == "First sentence is complete."
 
 
+def test_desktop_ui_removes_background_toggle_and_wires_controls():
+    src = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "Desk: Optic" not in src
+    assert "r95-desk-teal" not in src
+    assert "setDeskTheme" not in src
+    assert "age_18_affirmed: age18" in src
+    assert "first_party_consent: firstParty" in src
+    assert "probe_public_urls: runExternal" in src
+
+
+def test_consent_offline_and_region_controls_work_end_to_end():
+    runner = mod("backend.runner")
+    steer = mod("steering")
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="india",
+            age_18_affirmed=False,
+            first_party_consent=True,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="us",
+            age_18_affirmed=True,
+            first_party_consent=False,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    out = runner.execute_zero_input_sweep(
+        lenses=["career"],
+        region="india",
+        age_18_affirmed=True,
+        first_party_consent=True,
+        probe_public_urls=False,
+        use_steering=False,
+    )
+    assert out["phaseStates"]["external"]["status"] == "skipped"
+    rep = out["reportsByLens"]["career"]
+    assert rep["region"] == "india"
+    assert rep["readout"]["region"] == "india"
+    assert "Hinglish" in rep["readout"]["regionNote"]
+    assert "Only your local files were checked" in rep["readout"]["headline"]
+
+    sheet = steer.fact_sheet(
+        intended_signal="Backend engineer",
+        accounts=[],
+        facts={"signalSupport": {"demonstratedTopics": ["Rust"]}},
+        fixes=[],
+        working=["Shipped Rust tools"],
+        lens="career",
+        region="india",
+    )
+    assert "Context: India" in sheet
+
+
+def test_agentic_ui_replaces_passive_cya_box_and_supports_simulation():
+    src = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "If you want to close or clean something" not in src
+    assert "you do this yourself" not in src
+    assert "Close ${item.name}:" not in src
+    assert "What-If Signal Simulator" in src
+    assert "Fix with Hermes" in src
+
+    bs = mod("backend.store")
+    runner = mod("backend.runner")
+
+    bs.clear_resolutions()
+    res = bs.set_resolution("sec-1", "fixed", "Leaked key")
+    assert res["sec-1"]["status"] == "fixed"
+    res2 = bs.set_resolution("sec-1", "open")
+    assert "sec-1" not in res2
+
+    out = runner.execute_zero_input_sweep(
+        lenses=["career"],
+        region="global",
+        age_18_affirmed=True,
+        first_party_consent=True,
+        probe_public_urls=False,
+        use_steering=False,
+    )
+    base_rep = out["reportsByLens"]["career"]
+    sim = runner.simulate_what_if({
+        "lens": "career",
+        "region": "global",
+        "base_scan_id": base_rep["scanId"],
+        "intended_signal": "Staff distributed systems engineer shipping reliable Rust services",
+        "draft_text": "Built and shipped a multi-region consensus engine in Rust serving 50k req/s with open benchmarks.",
+        "resolved_keys": [f["id"] for f in (base_rep.get("readout") or {}).get("fixFirst") or []],
+        "use_steering": False,
+    })
+    assert sim["ok"] is True
+    assert sim["simulatedReport"]["intendedSignal"].startswith("Staff distributed systems engineer")
+    assert isinstance(sim["scoreDeltas"], dict)
+
+
+def test_topology_sketch_strips_plumbing_nodes_and_skips_test_fixture_secrets():
+    onto = mod("ontology")
+    enrich = mod("integrations.enrich")
+    sec_ext = mod("integrations.secrets_ext")
+    det = mod("detectors")
+
+    assert sec_ext._TEST_PATH_RX.search("tests/test_integrations.py")
+    assert sec_ext._TEST_PATH_RX.search("src/fixtures/dummy_keys.json")
+    assert not sec_ext._TEST_PATH_RX.search("src/config/prod.env")
+
+    g = onto.FootprintGraph()
+    me = g.node("Person", "You", key="self")
+    gh = g.node("Identity", "GitHub @axdd333", key="github:axdd333", props={"platform": "github", "handle": "axdd333"})
+    noisy = g.node("Surface", "Local Git Workspace item loc-1", key="noisy-1")
+    topic = g.node("Topic", "AI agents", key="AI agents")
+    g.edge(me, "owns", gh)
+    g.edge(gh, "links_to", noisy)
+    g.edge(noisy, "demonstrates", topic)
+    onto._attach_finding(
+        g,
+        noisy,
+        det.Finding(id="f1", kind="email_exposure", severity="medium", platform="GitHub", title="Commit email visible", why="w", fix="f"),
+        phase="local",
+    )
+
+    sk = enrich.sketch(g)
+    labels = [n["label"] for n in sk["nodes"]]
+    assert not any("Local Git Workspace item" in l for l in labels)
+    lanes = {n["lane"] for n in sk["nodes"]}
+    assert {"identity", "signal", "exposure"} <= lanes
+    # Bridged edges connect GitHub @axdd333 directly across the collapsed noisy node
+    gh_edges = [e for e in sk["edges"] if e["src"] == gh.id or e["dst"] == gh.id]
+    assert len(gh_edges) >= 2
+
+
+
+
+

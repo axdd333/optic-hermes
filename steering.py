@@ -383,7 +383,7 @@ def steering_status(model_id: Optional[str] = None) -> Dict[str, Any]:
     cached_model = resolve_cached_model(requested)
     running_info = _POOL._info if (_POOL._proc is not None and _POOL._proc.poll() is None) else None
     ready = bool(py_exe and (running_info or cached_model))
-    return {
+    status = {
         "available": ready,
         "pythonAvailable": bool(py_exe),
         "modelCached": bool(cached_model),
@@ -401,6 +401,12 @@ def steering_status(model_id: Optional[str] = None) -> Dict[str, Any]:
             else "Run `hermes optic setup` once to install the local first-impressions model."
         ),
     }
+    try:
+        from .integrations.local_models import backend_status
+        status["optionalBackends"] = backend_status()
+    except Exception:
+        pass
+    return status
 
 
 def run_steered_perspectives(
@@ -507,10 +513,14 @@ def guard_read(text: str, facts: str, *, max_sentences: int = 2) -> str:
 
 def fact_sheet(*, intended_signal: str, accounts: List[Dict[str, Any]], facts: Dict[str, Any],
                fixes: List[Dict[str, Any]], working: List[str], lens: str = "career",
-               connectable: Optional[List[Dict[str, Any]]] = None) -> str:
-    """Eight short, plain lines for one audience. Public identifiers only; never emails, phones or document text."""
+               connectable: Optional[List[Dict[str, Any]]] = None, region: str = "global") -> str:
+    """Short, plain lines for one audience. Public identifiers only; never emails, phones or document text."""
     lines = []
     privacy = normalize_lens(lens) == "shadow"
+    if region == "india":
+        lines.append("Context: India (Indian English/Hinglish banter is normal; judge factual consistency and shipped proof).")
+    elif region == "us":
+        lines.append("Context: US (American tech/startup idioms are normal; judge factual consistency and shipped proof).")
     if intended_signal and not privacy:
         lines.append(f"Wants to be seen as: {intended_signal.rstrip('.')}.")
     if accounts:
@@ -540,6 +550,10 @@ def audience_reads(sheet: str, lenses: Iterable[str], *, model_id: Optional[str]
     Returns {"ok", "reads": {lens: {"generous", "skeptical", "audience"}}}; any read that fails
     the guard is left out rather than shown.
     """
+    backend = os.environ.get("OPTIC_LOCAL_BACKEND", "").strip().lower()
+    if backend in ("ollama", "mlx", "repeng"):
+        from .integrations.local_models import backend_reads
+        return backend_reads(backend, sheet, lenses)
     if not resolve_steering_python():
         return {"ok": False, "available": False, "error": "Local model not set up. Run: hermes optic setup"}
     if not re.search(r"^(?:Problem|Good|Can be connected|Same username|Shipped work)", sheet, re.M):

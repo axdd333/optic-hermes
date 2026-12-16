@@ -515,6 +515,11 @@ def website(ctx: Ctx, url: str) -> SourceResult:
             title="Your website loads without HTTPS",
             why="Browsers show a warning on plain-HTTP pages, which undercuts the credibility of a site you are using as proof.",
             fix="Enable HTTPS (free via Let's Encrypt or your host's one-click option).", source_url=url))
+    try:
+        from .integrations.public_extra import enrich_website
+        enrich_website(ctx, r, pres, url)
+    except Exception:
+        pass
     return r
 
 
@@ -589,6 +594,8 @@ class SweepPlan:
     check_breaches: bool = False
     # Platforms to try the primary handle on as *unverified candidates*. Same name != same person.
     candidate_platforms: List[str] = field(default_factory=list)
+    # Opt-in only. Never set from the CLI (shell history). Cleared after the sweep.
+    hibp_password: str = ""
 
 
 _HANDLE_SOURCES: Dict[str, Callable[[Ctx, str], SourceResult]] = {
@@ -639,6 +646,13 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                     add(f"breach:{em.lower()}", lambda e=em: breaches(ctx, e))
             if plan.website_url:
                 add(f"site:{plan.website_url}", lambda: website(ctx, plan.website_url))
+            try:
+                from .integrations.accounts import schedule_username_checks
+                from .integrations.public_extra import schedule_password_check
+                schedule_username_checks(plan, ctx, add)
+                schedule_password_check(plan, ctx, add)
+            except Exception:
+                pass
         else:
             for h in discovered:
                 pass
@@ -687,6 +701,17 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                 queued.add(f"rdap:{hostname}")
                 root = ".".join(hostname.split(".")[-2:])
                 tasks.append((f"rdap:{hostname}", lambda r_=root: rdap(ctx, r_)))
+                try:
+                    from .integrations.public_extra import schedule_domain_checks
+
+                    def _add_domain(key: str, fn: Any) -> None:
+                        if key not in queued:
+                            queued.add(key)
+                            tasks.append((key, fn))
+
+                    schedule_domain_checks(ctx, hostname, _add_domain)
+                except Exception:
+                    pass
         for res in results:
             if res.name == "GitHub" and res.status == S_OK and f"wb:gh:{res.target}" not in queued:
                 queued.add(f"wb:gh:{res.target}")
@@ -709,4 +734,7 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                               "url": (r.snippets[0]["sourceFile"] if r.snippets else "")}
                              for r in results if r.meta.get("candidate") and r.status == S_OK],
     }
+    for res in results:
+        for hit in (res.meta.get("accountHits") or []):
+            coverage["possibleProfiles"].append(hit)
     return results, coverage

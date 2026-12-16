@@ -39,6 +39,8 @@ PLATFORM_ALIASES = {
     "instagram": "instagram", "ig": "instagram", "youtube": "youtube",
     "medium": "medium", "substack": "substack", "gitlab": "gitlab",
     "threads": "threads", "tiktok": "tiktok", "devto": "devto", "dev.to": "devto",
+    "keybase": "keybase", "pypi": "pypi", "huggingface": "huggingface", "npm": "npm",
+    "codeberg": "codeberg",
 }
 
 PROFILE_URLS = {
@@ -56,6 +58,11 @@ PROFILE_URLS = {
     "threads": "https://www.threads.net/@{h}",
     "tiktok": "https://www.tiktok.com/@{h}",
     "devto": "https://dev.to/{h}",
+    "keybase": "https://keybase.io/{h}",
+    "pypi": "https://pypi.org/user/{h}/",
+    "huggingface": "https://huggingface.co/{h}",
+    "npm": "https://www.npmjs.com/~{h}",
+    "codeberg": "https://codeberg.org/{h}",
 }
 
 _HANDLE_OK = re.compile(r"^[A-Za-z0-9_.@-]{1,80}$")

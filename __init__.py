@@ -66,7 +66,7 @@ def compact(result: Dict[str, Any]) -> Dict[str, Any]:
     for lens, rep in (result.get("reportsByLens") or {}).items():
         r = rep.get("readout") or {}
         reads[lens] = {k: r.get(k) for k in ("audience", "headline", "fixFirst", "working", "connectable", "improve",
-                                              "unchecked", "audienceRead", "accountsToList")}
+                                              "unchecked", "audienceRead", "accountsToList", "knownFor", "remediation")}
     hs = result.get("harvestSummary") or {}
     pr = result.get("purgeReceipt") or {}
     cov = result.get("coverage") or {}
@@ -74,7 +74,13 @@ def compact(result: Dict[str, Any]) -> Dict[str, Any]:
         "readouts": reads,
         "accountsChecked": hs.get("accounts") or [],
         "isThisYou": [*(hs.get("candidates") or []), *(result.get("possibleProfiles") or [])][:8],
-        "localCleanup": {"verified": pr.get("verified"), "documentsCleared": pr.get("buffersCleared")},
+        "localCleanup": {
+            "verified": pr.get("verified"),
+            "documentsCleared": pr.get("buffersCleared"),
+            "keyDestroyed": pr.get("keyDestroyed"),
+            "plaintextOnDisk": pr.get("plaintextOnDisk"),
+            "eraseMethod": pr.get("eraseMethod"),
+        },
         "publicCheck": {k: cov.get(k) for k in ("attempted", "ok", "notFound", "unavailable")} if cov else None,
         "network": result.get("network"),
         "note": COMPLIANCE_NOTICE,

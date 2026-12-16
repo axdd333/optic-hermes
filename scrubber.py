@@ -151,6 +151,11 @@ class PiiRedactor:
             return self._get_token("PERSON", "@" + raw_handle)
 
         out = _HANDLE_RE.sub(_replace_handle, out)
+        try:
+            from .integrations.entities import extra_redact
+            out = extra_redact(out, self)
+        except Exception:
+            pass
         return out
 
     def stats(self) -> Dict[str, int]:

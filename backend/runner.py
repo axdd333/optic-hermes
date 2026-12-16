@@ -246,6 +246,15 @@ def execute_zero_input_sweep(
             snippets=collected_snippets,
         )
         attach_local(graph, harvest)
+        try:
+            from ..integrations.secrets_ext import scan_git_repo_secrets
+            me_local = graph.nodes[onto.nid("Person", "self")]
+            for repo in (harvest.get("localRepos") or [])[:4]:
+                if repo.get("path"):
+                    for sf in scan_git_repo_secrets(repo["path"], platform=f"Local Git ({repo.get('name', 'repo')})"):
+                        onto._attach_finding(graph, me_local, sf, phase=onto.PHASE_LOCAL)
+        except Exception:
+            pass
         facts = annotate_facts(graph, onto.analyze(graph))
         pub_inv = onto.extract_public_inventory(graph)
         emit(
@@ -294,7 +303,8 @@ def execute_zero_input_sweep(
             rep["phase"] = "local"
             rep["publicFootprint"] = pub_inv
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=local_findings, facts=facts,
-                                             coverage=None, external_checked=False, accounts=handles_list))
+                                             coverage=None, external_checked=False, accounts=handles_list,
+                                             region=norm_region))
             stamp_report(rep, graph)
             save_report(rep)
             local_reports_by_lens[lens] = rep
@@ -539,7 +549,8 @@ def execute_zero_input_sweep(
                 {"platform": c["platform"], "target": f"@{c['handle']}", "url": prof.profile_url(c["platform"], c["handle"]) or "",
                  "reason": c.get("reason", "")} for c in candidates]
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=all_findings, facts=facts,
-                                             coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list))
+                                             coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list,
+                                             region=norm_region))
             stamp_report(rep, graph)
             save_report(rep)
             reports_by_lens[lens] = rep
@@ -570,7 +581,7 @@ def execute_zero_input_sweep(
                 r0 = (reports_by_lens.get(lk) or {}).get("readout") or {}
                 sheet = steer.fact_sheet(intended_signal=signals.get(lk) or primary_signal, accounts=handles_list,
                                          facts=facts, fixes=r0.get("fixFirst") or [], working=r0.get("working") or [],
-                                         lens=lk, connectable=r0.get("connectable") or [])
+                                         lens=lk, connectable=r0.get("connectable") or [], region=norm_region)
                 one = steer.audience_reads(sheet, [lk])
                 if not one.get("ok"):
                     res = one

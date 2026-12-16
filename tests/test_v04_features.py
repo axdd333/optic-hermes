@@ -462,3 +462,65 @@ def test_trim_complete_sentence_cleans_dangling_list_markers():
     assert cleaned2 == "First sentence is complete."
 
 
+def test_desktop_ui_removes_background_toggle_and_wires_controls():
+    src = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "Desk: Optic" not in src
+    assert "r95-desk-teal" not in src
+    assert "setDeskTheme" not in src
+    assert "age_18_affirmed: age18" in src
+    assert "first_party_consent: firstParty" in src
+    assert "probe_public_urls: runExternal" in src
+
+
+def test_consent_offline_and_region_controls_work_end_to_end():
+    runner = mod("backend.runner")
+    steer = mod("steering")
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="india",
+            age_18_affirmed=False,
+            first_party_consent=True,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    with pytest.raises(ValueError):
+        runner.execute_zero_input_sweep(
+            lenses=["career"],
+            region="us",
+            age_18_affirmed=True,
+            first_party_consent=False,
+            probe_public_urls=False,
+            use_steering=False,
+        )
+
+    out = runner.execute_zero_input_sweep(
+        lenses=["career"],
+        region="india",
+        age_18_affirmed=True,
+        first_party_consent=True,
+        probe_public_urls=False,
+        use_steering=False,
+    )
+    assert out["phaseStates"]["external"]["status"] == "skipped"
+    rep = out["reportsByLens"]["career"]
+    assert rep["region"] == "india"
+    assert rep["readout"]["region"] == "india"
+    assert "Hinglish" in rep["readout"]["regionNote"]
+    assert "Only your local files were checked" in rep["readout"]["headline"]
+
+    sheet = steer.fact_sheet(
+        intended_signal="Backend engineer",
+        accounts=[],
+        facts={"signalSupport": {"demonstratedTopics": ["Rust"]}},
+        fixes=[],
+        working=["Shipped Rust tools"],
+        lens="career",
+        region="india",
+    )
+    assert "Context: India" in sheet
+
+
+

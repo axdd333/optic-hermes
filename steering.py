@@ -513,10 +513,14 @@ def guard_read(text: str, facts: str, *, max_sentences: int = 2) -> str:
 
 def fact_sheet(*, intended_signal: str, accounts: List[Dict[str, Any]], facts: Dict[str, Any],
                fixes: List[Dict[str, Any]], working: List[str], lens: str = "career",
-               connectable: Optional[List[Dict[str, Any]]] = None) -> str:
-    """Eight short, plain lines for one audience. Public identifiers only; never emails, phones or document text."""
+               connectable: Optional[List[Dict[str, Any]]] = None, region: str = "global") -> str:
+    """Short, plain lines for one audience. Public identifiers only; never emails, phones or document text."""
     lines = []
     privacy = normalize_lens(lens) == "shadow"
+    if region == "india":
+        lines.append("Context: India (Indian English/Hinglish banter is normal; judge factual consistency and shipped proof).")
+    elif region == "us":
+        lines.append("Context: US (American tech/startup idioms are normal; judge factual consistency and shipped proof).")
     if intended_signal and not privacy:
         lines.append(f"Wants to be seen as: {intended_signal.rstrip('.')}.")
     if accounts:

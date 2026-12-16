@@ -111,10 +111,17 @@ def _improve(lens: str, intended_signal: str, facts: Dict[str, Any], fixes: List
     return out[:3]
 
 
+REGION_NOTES: Dict[str, str] = {
+    "global": "Calibrated for cross-border international audiences (US, UK, EU, India).",
+    "us": "Calibrated for U.S. recruiter/ATS expectations and American idioms.",
+    "india": "Calibrated for Indian English/Hinglish banter and India-to-U.S. mobility context.",
+}
+
+
 def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts: Dict[str, Any],
           coverage: Optional[Dict[str, Any]], possible_profiles: Optional[List[Dict[str, Any]]] = None,
           audience_read: Optional[Dict[str, Any]] = None, external_checked: bool = True,
-          accounts: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+          accounts: Optional[List[Dict[str, Any]]] = None, region: str = "global") -> Dict[str, Any]:
     who, label = AUDIENCE.get(lens, AUDIENCE["career"])
     fixes = rank_fixes(findings, lens)
     working = list(facts.get("strengths") or [])
@@ -144,6 +151,8 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
 
     return {
         "audience": label,
+        "region": region,
+        "regionNote": REGION_NOTES.get(region, REGION_NOTES["global"]),
         "headline": headline,
         "intendedSignal": intended_signal,
         "fixFirst": fixes,

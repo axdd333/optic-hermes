@@ -163,7 +163,7 @@ def test_hibp_sends_only_the_hash_prefix():
 
 
 def test_pdf_author_email_is_masked(tmp_path):
-    from pypdf import PdfWriter
+    PdfWriter = pytest.importorskip("pypdf").PdfWriter
 
     path = tmp_path / "resume.pdf"
     writer = PdfWriter()

@@ -66,3 +66,52 @@ def library_hits(text: str) -> List[Tuple[str, str]]:
     except Exception:
         return found
     return found
+
+
+def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", prefix: str = "gitsec",
+                          timeout_s: float = 10.0):
+    """Scan local git commit history offline with the `gitleaks` CLI (MIT) when installed."""
+    import shutil
+    import subprocess
+    from .. import detectors as det
+
+    rp = Path(repo_path)
+    gitleaks_bin = shutil.which("gitleaks")
+    if not rp.is_dir() or not gitleaks_bin:
+        return []
+    findings = []
+    seen = set()
+    repo_name = rp.name
+    try:
+        proc = subprocess.run(
+            [gitleaks_bin, "detect", "--source", str(rp), "--no-banner", "--redact",
+             "--report-format", "json", "--report-path", "-", "--exit-code", "0"],
+            capture_output=True, text=True, timeout=timeout_s, check=False,
+        )
+        raw_out = (proc.stdout or "").strip()
+        if raw_out.startswith("["):
+            for item in json.loads(raw_out)[:15]:
+                rule = str(item.get("Description") or item.get("RuleID") or "Secret")
+                fpath = str(item.get("File") or "")
+                commit = str(item.get("Commit") or "")[:8]
+                key = (rule, fpath, commit)
+                if key in seen:
+                    continue
+                seen.add(key)
+                loc = f"{repo_name}/{fpath}" + (f" (commit {commit})" if commit else "")
+                findings.append(det.Finding(
+                    id=f"{prefix}-{len(findings) + 1}",
+                    kind="secret",
+                    severity="high",
+                    platform=platform,
+                    title=f"{rule} found in git history of {repo_name}",
+                    why="Credentials committed to git history stay recoverable even after deleting the file.",
+                    fix="Revoke and rotate the credential first, then scrub git history (e.g. git filter-repo) before pushing.",
+                    excerpt=f"[REDACTED] in {loc[:120]}",
+                    source_url=loc,
+                    verdict="Gradual Review / Archive",
+                ))
+    except Exception:
+        return []
+    return findings
+

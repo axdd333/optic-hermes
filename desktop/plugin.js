@@ -110,24 +110,144 @@ function FootprintMap({ sketch }) {
   })
 }
 
-function RemediationBlock({ remediation }) {
+function RemediationBlock({ remediation, lens, onDispatchPrompt, onCopy }) {
   const rem = remediation || {}
-  const closings = rem.accountDeletion || []
-  const brokers = rem.dataBrokers || []
-  if (!rem.history && !closings.length && !brokers.length) return null
+  const isPrivacyLens = lens === 'shadow' || lens === 'privacy'
+  const closings = isPrivacyLens ? rem.accountDeletion || [] : []
+  const brokers = isPrivacyLens ? rem.dataBrokers || [] : []
+  const hasSecretIssue = Boolean(rem.history)
+  if (!hasSecretIssue && !closings.length && !brokers.length) return null
+
   return jsxs('fieldset', {
     className: 'r95-group',
     children: [
-      jsx('legend', { children: 'If you want to close or clean something' }),
-      jsxs('div', { className: 'r95-well', style: { fontSize: 12, display: 'grid', gap: 6 }, children: [
-        rem.note && jsx('div', { children: rem.note }),
-        rem.history && jsx('div', { children: rem.history }),
-        ...closings.map((item, i) => jsx('div', { children: `Close ${item.name}: ${item.url}` }, `c${i}`)),
-        brokers.length
-          ? jsx('div', { style: { marginTop: 4 }, children: 'Data-broker opt-out pages (you do this yourself):' })
-          : null,
-        ...brokers.map((item, i) => jsx('div', { children: `${item.name}: ${item.url}` }, `b${i}`))
-      ] })
+      jsx('legend', {
+        children: hasSecretIssue && !isPrivacyLens ? 'Credential & Repo Cleanup Actions' : 'Privacy & Exposure Actions'
+      }),
+      jsxs('div', {
+        className: 'r95-well',
+        style: { fontSize: 12, display: 'grid', gap: 10 },
+        children: [
+          hasSecretIssue &&
+            jsxs('div', {
+              style: {
+                padding: 8,
+                background: '#fff6f6',
+                border: '1px solid #d49a9a',
+                display: 'grid',
+                gap: 6
+              },
+              children: [
+                jsx('div', {
+                  style: { fontWeight: 700, color: '#7a0000' },
+                  children: 'Exposed Credential Detected — Rotate First, Then Scrub History'
+                }),
+                jsx('div', {
+                  style: { fontSize: 11, color: '#333' },
+                  children:
+                    'Deleting a file in a new commit leaves the key readable in git history. Have Hermes locate the commit, move secrets to .env + .gitignore, and prepare the exact history-scrub commands for your approval.'
+                }),
+                jsxs('div', {
+                  style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+                  children: [
+                    onDispatchPrompt &&
+                      jsx('button', {
+                        type: 'button',
+                        className: 'r95-btn r95-btn--primary',
+                        onClick: () =>
+                          onDispatchPrompt(
+                            'Optic Secret Cleanup',
+                            'Optic flagged a leaked credential in my local workspace/git history. Inspect my latest Optic report via optic_report(), locate the exact file and commit without printing the raw secret, move any config secrets to .env + .gitignore, and give me the exact rotation + git-filter-repo commands to run with my confirmation.'
+                          ),
+                        children: '\u26A1 Dispatch Hermes: Locate & Scrub Secret'
+                      }),
+                    onCopy &&
+                      jsx('button', {
+                        type: 'button',
+                        className: 'r95-btn',
+                        onClick: () =>
+                          onCopy(
+                            'git filter-repo --invert-paths --path <PATH_WITH_SECRET>',
+                            'git-filter-repo command template'
+                          ),
+                        children: 'Copy git-filter-repo Template'
+                      })
+                  ]
+                })
+              ]
+            }),
+
+          brokers.length > 0 &&
+            jsxs('div', {
+              style: { display: 'grid', gap: 6 },
+              children: [
+                jsxs('div', {
+                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+                  children: [
+                    jsx('strong', { children: `High-Priority Data Broker Opt-Outs (${brokers.length})` }),
+                    onDispatchPrompt &&
+                      jsx('button', {
+                        type: 'button',
+                        className: 'r95-btn',
+                        style: { minHeight: 22, padding: '1px 8px' },
+                        onClick: () =>
+                          onDispatchPrompt(
+                            'Optic Data-Broker Opt-Out Plan',
+                            `Help me step through opting out of these priority data brokers one by one and tracking completion: ${brokers
+                              .map(b => `${b.name} (${b.url})`)
+                              .join(', ')}.`
+                          ),
+                        children: '\u26A1 Have Hermes Guide My Opt-Outs'
+                      })
+                  ]
+                }),
+                jsx('div', {
+                  style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+                  children: brokers.map((item, i) =>
+                    jsx(
+                      'a',
+                      {
+                        href: item.url,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        className: 'r95-btn',
+                        style: { textDecoration: 'none', color: '#0a0a0a', minHeight: 22, padding: '2px 8px', fontSize: 11 },
+                        children: `${item.name} Opt-Out \u2197`
+                      },
+                      `b${i}`
+                    )
+                  )
+                })
+              ]
+            }),
+
+          closings.length > 0 &&
+            jsxs('div', {
+              style: { display: 'grid', gap: 6 },
+              children: [
+                jsx('strong', { children: 'Direct Account Deactivation Links (Only for Dormant Accounts You Want Gone)' }),
+                jsx('div', {
+                  style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+                  children: closings.map((item, i) =>
+                    jsx(
+                      'a',
+                      {
+                        href: item.url,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        className: 'r95-btn',
+                        style: { textDecoration: 'none', color: '#0a0a0a', minHeight: 22, padding: '2px 8px', fontSize: 11 },
+                        title: item.difficulty ? `Deletion difficulty: ${item.difficulty}` : undefined,
+                        children: `Deactivate ${item.name} \u2197`
+                      },
+                      `c${i}`
+                    )
+                  )
+                })
+              ]
+            })
+        ]
+      })
     ]
   })
 }
@@ -590,32 +710,43 @@ function sourceStatusLabel(status) {
   return 'Unavailable'
 }
 
-async function openRepairChatInHermes(report) {
+async function dispatchHermesSession(title, promptText) {
   const profile = host.state.profile.get()
   const connectionId = host.state.connectionId?.get() || 'local'
   const routes = await host.profileRoutes()
   const match = routes.find(r => r.profile === profile && r.connectionId === connectionId)
   if (!match) throw new Error('Select a connected Hermes profile first.')
-  const title = `Optic · ${String(report.lens).toUpperCase()} Action Plan · ${report.scanId}`
   const created = await host.requestProfile(match, 'session.create', {
     profile: match.targetProfile,
     title
   })
   if (!created?.session_id || !created?.stored_session_id) throw new Error('Could not open a Hermes chat session.')
   await host.requestProfile(match, 'session.title', { session_id: created.session_id, title })
-  const toolLens = report.lens === 'shadow' ? 'privacy' : report.lens
   await host.requestProfile(match, 'prompt.submit', {
     session_id: created.session_id,
-    text:
-      `Optic completed a footprint audit (${report.scanId}, lens=${toolLens}). ` +
-      `Fetch the saved report with optic_report(lens="${toolLens}") ` +
-      `and help me work through the highest-priority fixes with concrete copy-paste rewrites.`
+    text: promptText
   })
   await host.openSession(created.stored_session_id, {
     profile: match.profile,
     route: match,
     intent: 'main'
   })
+}
+
+async function openRepairChatInHermes(report) {
+  const title = `Optic · ${String(report.lens).toUpperCase()} Action Plan · ${report.scanId}`
+  const toolLens = report.lens === 'shadow' ? 'privacy' : report.lens
+  await dispatchHermesSession(
+    title,
+    `Optic completed a footprint audit (${report.scanId}, lens=${toolLens}). ` +
+      `Fetch the saved report with optic_report(lens="${toolLens}") ` +
+      `and help me execute the highest-priority fixes right now with concrete rewrites and file edits.`
+  )
+}
+
+function findingKeyFor(item) {
+  const base = String(item?.id || item?.title || item?.excerpt || '').trim().toLowerCase()
+  return base.replace(/^(hyg-|ev-)/, '')
 }
 
 function OpticReact95App({ ctx }) {
@@ -638,6 +769,12 @@ function OpticReact95App({ ctx }) {
   const [newScopePath, setNewScopePath] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const [answered, setAnswered] = useState({})
+  const [showResolved, setShowResolved] = useState(false)
+  const [showSimulator, setShowSimulator] = useState(false)
+  const [simSignalByLens, setSimSignalByLens] = useState({})
+  const [simDraftByLens, setSimDraftByLens] = useState({})
+  const [simRunning, setSimRunning] = useState(false)
+  const [simResultByLens, setSimResultByLens] = useState({})
 
   const [activeJobId, setActiveJobId] = useState(null)
   const [jobState, setJobState] = useState(null)
@@ -659,6 +796,8 @@ function OpticReact95App({ ctx }) {
 
   const scope = overviewQuery.data?.scope || null
   const savedProfile = overviewQuery.data?.profile || null
+  const resolutions = overviewQuery.data?.resolutions || {}
+  const driftByLens = overviewQuery.data?.driftByLens || {}
   const savedReports = overviewQuery.data?.reports || []
   const latestSavedJob = overviewQuery.data?.latestJob || null
   const effectiveJob = jobState || latestSavedJob || null
@@ -842,6 +981,7 @@ function OpticReact95App({ ctx }) {
           check_breaches: Boolean(checkBreaches && extraEmails.trim()),
           external: runExternal,
           probe_public_urls: runExternal,
+          signal_overrides: Object.keys(simSignalByLens).length ? simSignalByLens : undefined,
           use_llm: runHostLlm,
           use_steering: true
         }
@@ -867,6 +1007,79 @@ function OpticReact95App({ ctx }) {
     } catch (e) {
       setErrorMsg(e?.message || String(e))
     }
+  }
+
+  async function handleSetResolution(item, status) {
+    if (!rest) return
+    const fkey = findingKeyFor(item)
+    if (!fkey) return
+    try {
+      await rest('/resolutions', {
+        method: 'POST',
+        body: {
+          finding_key: fkey,
+          status,
+          title: item?.title || item?.excerpt || ''
+        }
+      })
+      await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
+      setNotice(
+        status === 'fixed'
+          ? 'Marked finding as fixed.'
+          : status === 'ignored'
+            ? 'Hidden finding from active list.'
+            : 'Reopened finding.'
+      )
+    } catch (e) {
+      setErrorMsg(e?.message || String(e))
+    }
+  }
+
+  async function handleRunSimulation() {
+    if (!rest || !currentReport || simRunning) return
+    setSimRunning(true)
+    setErrorMsg('')
+    const draftSignal =
+      simSignalByLens[activeLensId] !== undefined ? simSignalByLens[activeLensId] : currentReport.intendedSignal || ''
+    const draftText = simDraftByLens[activeLensId] || ''
+    const resolvedKeys = Object.values(resolutions)
+      .filter(r => r && (r.status === 'fixed' || r.status === 'ignored'))
+      .flatMap(r => [r.key, r.title].filter(Boolean))
+    try {
+      const res = await rest('/simulate', {
+        method: 'POST',
+        body: {
+          lens: activeLensId,
+          region,
+          base_scan_id: currentReport.scanId,
+          intended_signal: draftSignal,
+          draft_text: draftText,
+          resolved_keys: resolvedKeys,
+          use_steering: true
+        }
+      })
+      if (res?.simulatedReport) {
+        setSimResultByLens(prev => ({ ...prev, [activeLensId]: res }))
+        setNotice('Updated What-If simulation preview.')
+      }
+    } catch (e) {
+      setErrorMsg(e?.message || String(e))
+    } finally {
+      setSimRunning(false)
+    }
+  }
+
+  function handleDispatchFindingToHermes(item, sourcePlatform) {
+    const title = item?.title || item?.excerpt || 'Footprint Finding'
+    const detail = item?.rationale || item?.inferenceNote || ''
+    const toolLens = activeLensId === 'shadow' ? 'privacy' : activeLensId
+    dispatchHermesSession(
+      `Optic Fix · ${String(title).slice(0, 48)}`,
+      `Help me fix this specific Optic finding right now (lens=${toolLens}${sourcePlatform ? `, source=${sourcePlatform}` : ''}):\n\n` +
+        `Issue: ${title}\n` +
+        (detail ? `Details: ${detail}\n\n` : '\n') +
+        `Inspect any relevant local files/repos or draft the exact copy-paste update I need, and walk me through applying it cleanly.`
+    ).catch(e => setErrorMsg(e?.message || String(e)))
   }
 
   async function answerProfile(platform, target, mine) {
@@ -1452,19 +1665,91 @@ function OpticReact95App({ ctx }) {
                           : jsxs('div', {
                               style: { display: 'flex', flexDirection: 'column', gap: 14 },
                               children: [
-                                /* Audience Subtitle */
+                                /* Audience Subtitle + Drift Banner */
                                 jsxs('div', {
                                   style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
                                   children: [
                                     jsx('strong', { style: { fontSize: 13 }, children: activeLensMeta.subtitle }),
-                                    jsx('span', {
-                                      style: { fontSize: 11, color: '#444', fontFamily: 'var(--r95-mono)' },
-                                      children: currentReport.phase === 'local' ? 'Offline preview' : 'Full audit'
+                                    jsxs('div', {
+                                      style: { display: 'flex', gap: 6, alignItems: 'center' },
+                                      children: [
+                                        jsx('button', {
+                                          type: 'button',
+                                          className: 'r95-btn',
+                                          style: {
+                                            minHeight: 22,
+                                            padding: '1px 8px',
+                                            background: showSimulator ? '#060084' : undefined,
+                                            color: showSimulator ? '#fff' : undefined
+                                          },
+                                          onClick: () => setShowSimulator(v => !v),
+                                          children: showSimulator ? 'Hide What-If Simulator' : '\u26A1 What-If Simulator'
+                                        }),
+                                        jsx('span', {
+                                          style: { fontSize: 11, color: '#444', fontFamily: 'var(--r95-mono)' },
+                                          children: currentReport.phase === 'local' ? 'Offline preview' : 'Full audit'
+                                        })
+                                      ]
                                     })
                                   ]
                                 }),
 
-                                /* Intention vs Inference Mirror */
+                                /* Run-over-Run Drift Strip */
+                                (() => {
+                                  const drift = driftByLens[activeLensId]
+                                  if (!drift) return null
+                                  const nonZeroDeltas = Object.entries(drift.scoreDeltas || {}).filter(([, d]) => d !== 0)
+                                  const newList = drift.newFindings || []
+                                  const resList = drift.resolvedFindings || []
+                                  if (!nonZeroDeltas.length && !newList.length && !resList.length) return null
+                                  const labelMap = {
+                                    narrativeClarity: 'Narrative',
+                                    crossSourceConsistency: 'Consistency',
+                                    policyRiskExposure: 'Policy',
+                                    privacyResidueHygiene: 'Privacy'
+                                  }
+                                  return jsxs('div', {
+                                    className: 'r95-well',
+                                    style: {
+                                      background: '#f2f7f2',
+                                      border: '1px solid #9bbb9b',
+                                      fontSize: 11,
+                                      display: 'flex',
+                                      flexWrap: 'wrap',
+                                      gap: 10,
+                                      alignItems: 'center'
+                                    },
+                                    children: [
+                                      jsx('strong', { style: { color: '#060084' }, children: 'Since previous audit:' }),
+                                      resList.length > 0 &&
+                                        jsx('span', {
+                                          style: { color: '#006400', fontWeight: 700 },
+                                          children: `\u2713 ${resList.length} resolved`
+                                        }),
+                                      newList.length > 0 &&
+                                        jsx('span', {
+                                          style: { color: '#990000', fontWeight: 700 },
+                                          children: `+${newList.length} new`
+                                        }),
+                                      ...nonZeroDeltas.map(([k, d]) =>
+                                        jsx(
+                                          'span',
+                                          {
+                                            style: {
+                                              fontFamily: 'var(--r95-mono)',
+                                              fontWeight: 700,
+                                              color: d > 0 ? '#006400' : '#990000'
+                                            },
+                                            children: `${labelMap[k] || k} ${d > 0 ? `+${d}` : d}`
+                                          },
+                                          k
+                                        )
+                                      )
+                                    ]
+                                  })
+                                })(),
+
+                                /* Intention vs Inference Mirror + Live What-If Sandbox */
                                 jsxs('fieldset', {
                                   className: 'r95-group',
                                   children: [
@@ -1480,9 +1765,21 @@ function OpticReact95App({ ctx }) {
                                         jsxs('div', {
                                           className: 'r95-well',
                                           children: [
-                                            jsx('div', {
-                                              style: { fontSize: 10, fontWeight: 700, color: '#060084', marginBottom: 4 },
-                                              children: 'WHAT YOU WANT TO SIGNAL'
+                                            jsxs('div', {
+                                              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+                                              children: [
+                                                jsx('span', {
+                                                  style: { fontSize: 10, fontWeight: 700, color: '#060084' },
+                                                  children: 'WHAT YOU WANT TO SIGNAL'
+                                                }),
+                                                jsx('button', {
+                                                  type: 'button',
+                                                  className: 'r95-btn',
+                                                  style: { minHeight: 18, padding: '0 6px', fontSize: 10 },
+                                                  onClick: () => setShowSimulator(true),
+                                                  children: 'Edit / Test'
+                                                })
+                                              ]
                                             }),
                                             jsx('div', { children: currentReport.intendedSignal })
                                           ]
@@ -1499,6 +1796,154 @@ function OpticReact95App({ ctx }) {
                                         })
                                       ]
                                     }),
+
+                                    /* Interactive What-If Simulator Sandbox */
+                                    showSimulator &&
+                                      (() => {
+                                        const simVal =
+                                          simSignalByLens[activeLensId] !== undefined
+                                            ? simSignalByLens[activeLensId]
+                                            : currentReport.intendedSignal || ''
+                                        const draftVal = simDraftByLens[activeLensId] || ''
+                                        const simRes = simResultByLens[activeLensId] || null
+                                        const resolvedCount = Object.values(resolutions).filter(
+                                          r => r && (r.status === 'fixed' || r.status === 'ignored')
+                                        ).length
+                                        return jsxs('div', {
+                                          className: 'r95-well',
+                                          style: {
+                                            background: '#eef3ff',
+                                            border: '1px solid #7a93c8',
+                                            marginBottom: 10,
+                                            display: 'grid',
+                                            gap: 8
+                                          },
+                                          children: [
+                                            jsxs('div', {
+                                              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+                                              children: [
+                                                jsx('strong', {
+                                                  style: { color: '#060084', fontSize: 12 },
+                                                  children: '\u26A1 What-If Signal Simulator — Preview How Edits Shift Your Readout Before Publishing'
+                                                }),
+                                                jsx('span', {
+                                                  style: { fontSize: 11, color: '#333' },
+                                                  children: `${resolvedCount} marked fixed/ignored excluded automatically`
+                                                })
+                                              ]
+                                            }),
+                                            jsxs('div', {
+                                              style: { display: 'grid', gap: 4 },
+                                              children: [
+                                                jsx('label', {
+                                                  style: { fontSize: 11, fontWeight: 700 },
+                                                  children: 'Target positioning (how you want this audience to read you):'
+                                                }),
+                                                jsx('input', {
+                                                  className: 'r95-input',
+                                                  value: simVal,
+                                                  onChange: e =>
+                                                    setSimSignalByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
+                                                  placeholder: 'e.g. Staff distributed systems engineer shipping reliable Rust & Go infrastructure'
+                                                })
+                                              ]
+                                            }),
+                                            jsxs('div', {
+                                              style: { display: 'grid', gap: 4 },
+                                              children: [
+                                                jsx('label', {
+                                                  style: { fontSize: 11, fontWeight: 700 },
+                                                  children: 'Draft bio / pinned README / updated experience blurb to test:'
+                                                }),
+                                                jsx('textarea', {
+                                                  className: 'r95-input',
+                                                  rows: 3,
+                                                  style: { resize: 'vertical', fontFamily: 'inherit' },
+                                                  value: draftVal,
+                                                  onChange: e =>
+                                                    setSimDraftByLens(prev => ({ ...prev, [activeLensId]: e.target.value })),
+                                                  placeholder:
+                                                    'Paste a draft GitHub/LinkedIn bio, flagship project summary, or reconciled role description to see how the scores and audience read respond...'
+                                                })
+                                              ]
+                                            }),
+                                            jsxs('div', {
+                                              style: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+                                              children: [
+                                                jsx('button', {
+                                                  type: 'button',
+                                                  className: 'r95-btn r95-btn--green',
+                                                  disabled: simRunning,
+                                                  onClick: handleRunSimulation,
+                                                  children: simRunning ? 'Simulating...' : '\u26A1 Simulate Readout'
+                                                }),
+                                                jsx('button', {
+                                                  type: 'button',
+                                                  className: 'r95-btn',
+                                                  disabled: isRunning,
+                                                  onClick: handleStartAudit,
+                                                  children: 'Re-Run Full Audit With This Positioning'
+                                                }),
+                                                draftVal.trim() &&
+                                                  jsx('button', {
+                                                    type: 'button',
+                                                    className: 'r95-btn r95-btn--primary',
+                                                    onClick: () =>
+                                                      dispatchHermesSession(
+                                                        `Optic · Ship ${activeLensMeta.label} Positioning`,
+                                                        `Help me polish and apply this updated positioning across my resume/README/bio:\n\nTarget signal: ${simVal}\nDraft: ${draftVal}`
+                                                      ).catch(e => setErrorMsg(e?.message || String(e))),
+                                                    children: '\u26A1 Have Hermes Polish & Apply Draft'
+                                                  })
+                                              ]
+                                            }),
+                                            simRes?.simulatedReport &&
+                                              jsxs('div', {
+                                                className: 'r95-crt',
+                                                style: { marginTop: 4, display: 'grid', gap: 6 },
+                                                children: [
+                                                  jsx('div', {
+                                                    style: { color: '#55ff55', fontWeight: 700 },
+                                                    children: `SIMULATED READOUT> ${simRes.simulatedReport.inferredSummary}`
+                                                  }),
+                                                  jsx('div', {
+                                                    style: { display: 'flex', flexWrap: 'wrap', gap: 10 },
+                                                    children: [
+                                                      ['narrativeClarity', 'Narrative'],
+                                                      ['crossSourceConsistency', 'Consistency'],
+                                                      ['policyRiskExposure', 'Policy'],
+                                                      ['privacyResidueHygiene', 'Privacy']
+                                                    ].map(([k, lbl]) => {
+                                                      const val = simRes.simulatedReport.categoryScores?.[k] ?? 0
+                                                      const d = simRes.scoreDeltas?.[k] ?? 0
+                                                      return jsx(
+                                                        'span',
+                                                        {
+                                                          style: {
+                                                            color: d > 0 ? '#55ff55' : d < 0 ? '#ff7777' : '#cccccc'
+                                                          },
+                                                          children: `${lbl}: ${val}/100 (${d > 0 ? `+${d}` : d})`
+                                                        },
+                                                        k
+                                                      )
+                                                    })
+                                                  }),
+                                                  simRes.audienceRead &&
+                                                    (simRes.audienceRead.generous || simRes.audienceRead.skeptical) &&
+                                                    jsxs('div', {
+                                                      style: { color: '#55ffff', display: 'grid', gap: 4, marginTop: 2 },
+                                                      children: [
+                                                        simRes.audienceRead.generous &&
+                                                          jsx('div', { children: `Good day: ${simRes.audienceRead.generous}` }),
+                                                        simRes.audienceRead.skeptical &&
+                                                          jsx('div', { children: `Skeptical day: ${simRes.audienceRead.skeptical}` })
+                                                      ]
+                                                    })
+                                                ]
+                                              })
+                                          ]
+                                        })
+                                      })(),
 
                                     /* Seamless behind-the-scenes local audience perspective */
                                     activeAudienceRead?.text &&
@@ -1566,74 +2011,166 @@ function OpticReact95App({ ctx }) {
                                   ]
                                 }),
 
-                                /* Evidence Cards Table */
-                                jsxs('fieldset', {
-                                  className: 'r95-group',
-                                  children: [
-                                    jsx('legend', {
-                                      children: `What We Found (${(currentReport.evidenceCards || []).length})`
-                                    }),
-                                    (currentReport.evidenceCards || []).length === 0
-                                      ? jsx('div', { className: 'r95-well', children: 'No specific issues flagged in the reviewed sources.' })
-                                      : jsx('div', {
-                                          className: 'r95-well',
-                                          style: { padding: 0, overflowX: 'auto' },
-                                          children: jsxs('table', {
-                                            className: 'r95-table',
-                                            children: [
-                                              jsx('thead', {
-                                                children: jsxs('tr', {
-                                                  children: [
-                                                    jsx('th', { children: 'Source' }),
-                                                    jsx('th', { children: 'Recommendation' }),
-                                                    jsx('th', { children: 'Details & Context' })
-                                                  ]
-                                                })
-                                              }),
-                                              jsx('tbody', {
-                                                children: (currentReport.evidenceCards || []).map(card =>
-                                                  jsxs(
-                                                    'tr',
-                                                    {
-                                                      children: [
-                                                        jsx('td', {
-                                                          style: { whiteSpace: 'nowrap', fontWeight: 700 },
-                                                          children: card.platform
-                                                        }),
-                                                        jsx('td', {
-                                                          style: { whiteSpace: 'nowrap' },
-                                                          children: jsx('span', {
-                                                            style: {
-                                                              ...verdictBadgeStyle(card.verdict),
-                                                              padding: '2px 6px',
-                                                              fontSize: 11,
-                                                              fontWeight: 700
-                                                            },
-                                                            children: card.verdict
-                                                          })
-                                                        }),
-                                                        jsxs('td', {
-                                                          children: [
-                                                            jsx('div', { style: { fontWeight: 600 }, children: card.excerpt }),
-                                                            jsx('div', { style: { color: '#444', marginTop: 2 }, children: card.inferenceNote }),
-                                                            card.culturalCalibrationNote &&
-                                                              jsx('div', {
-                                                                style: { color: '#006400', marginTop: 2, fontWeight: 600 },
-                                                                children: `Cultural Context: ${card.culturalCalibrationNote}`
+                                /* Evidence Cards Table (Active + Resolved Filter & Direct Hermes Fix Dispatch) */
+                                (() => {
+                                  const allCards = currentReport.evidenceCards || []
+                                  const activeCards = allCards.filter(card => {
+                                    const st = resolutions[findingKeyFor(card)]?.status
+                                    return st !== 'fixed' && st !== 'ignored'
+                                  })
+                                  const resolvedCards = allCards.filter(card => {
+                                    const st = resolutions[findingKeyFor(card)]?.status
+                                    return st === 'fixed' || st === 'ignored'
+                                  })
+                                  return jsxs('fieldset', {
+                                    className: 'r95-group',
+                                    children: [
+                                      jsx('legend', {
+                                        children: `What We Found (${activeCards.length} active${resolvedCards.length ? ` · ${resolvedCards.length} resolved` : ''})`
+                                      }),
+                                      activeCards.length === 0
+                                        ? jsx('div', {
+                                            className: 'r95-well',
+                                            children: resolvedCards.length
+                                              ? `All ${resolvedCards.length} flagged item(s) marked resolved or ignored.`
+                                              : 'No specific issues flagged in the reviewed sources.'
+                                          })
+                                        : jsx('div', {
+                                            className: 'r95-well',
+                                            style: { padding: 0, overflowX: 'auto' },
+                                            children: jsxs('table', {
+                                              className: 'r95-table',
+                                              children: [
+                                                jsx('thead', {
+                                                  children: jsxs('tr', {
+                                                    children: [
+                                                      jsx('th', { children: 'Source' }),
+                                                      jsx('th', { children: 'Recommendation' }),
+                                                      jsx('th', { children: 'Details & Context' }),
+                                                      jsx('th', { children: 'Actions' })
+                                                    ]
+                                                  })
+                                                }),
+                                                jsx('tbody', {
+                                                  children: activeCards.map(card =>
+                                                    jsxs(
+                                                      'tr',
+                                                      {
+                                                        children: [
+                                                          jsx('td', {
+                                                            style: { whiteSpace: 'nowrap', fontWeight: 700 },
+                                                            children: card.platform
+                                                          }),
+                                                          jsx('td', {
+                                                            style: { whiteSpace: 'nowrap' },
+                                                            children: jsx('span', {
+                                                              style: {
+                                                                ...verdictBadgeStyle(card.verdict),
+                                                                padding: '2px 6px',
+                                                                fontSize: 11,
+                                                                fontWeight: 700
+                                                              },
+                                                              children: card.verdict
+                                                            })
+                                                          }),
+                                                          jsxs('td', {
+                                                            children: [
+                                                              jsx('div', { style: { fontWeight: 600 }, children: card.excerpt }),
+                                                              jsx('div', { style: { color: '#444', marginTop: 2 }, children: card.inferenceNote }),
+                                                              card.culturalCalibrationNote &&
+                                                                jsx('div', {
+                                                                  style: { color: '#006400', marginTop: 2, fontWeight: 600 },
+                                                                  children: `Cultural Context: ${card.culturalCalibrationNote}`
+                                                                })
+                                                            ]
+                                                          }),
+                                                          jsxs('td', {
+                                                            style: { whiteSpace: 'nowrap' },
+                                                            children: [
+                                                              jsxs('div', {
+                                                                style: { display: 'flex', gap: 4, flexWrap: 'wrap' },
+                                                                children: [
+                                                                  card.verdict !== 'Keep / Safe' &&
+                                                                    jsx('button', {
+                                                                      type: 'button',
+                                                                      className: 'r95-btn r95-btn--primary',
+                                                                      style: { minHeight: 22, padding: '1px 7px', fontSize: 11 },
+                                                                      onClick: () => handleDispatchFindingToHermes(card, card.platform),
+                                                                      children: '\u26A1 Fix with Hermes'
+                                                                    }),
+                                                                  jsx('button', {
+                                                                    type: 'button',
+                                                                    className: 'r95-btn',
+                                                                    style: { minHeight: 22, padding: '1px 7px', fontSize: 11 },
+                                                                    onClick: () => handleSetResolution(card, 'fixed'),
+                                                                    children: '\u2713 Fixed'
+                                                                  }),
+                                                                  jsx('button', {
+                                                                    type: 'button',
+                                                                    className: 'r95-btn',
+                                                                    style: { minHeight: 22, padding: '1px 7px', fontSize: 11 },
+                                                                    onClick: () => handleSetResolution(card, 'ignored'),
+                                                                    children: 'Ignore'
+                                                                  })
+                                                                ]
                                                               })
-                                                          ]
+                                                            ]
+                                                          })
+                                                        ]
+                                                      },
+                                                      card.id
+                                                    )
+                                                  )
+                                                })
+                                              ]
+                                            })
+                                          }),
+                                      resolvedCards.length > 0 &&
+                                        jsxs('div', {
+                                          style: { marginTop: 6 },
+                                          children: [
+                                            jsx('button', {
+                                              type: 'button',
+                                              className: 'r95-btn',
+                                              style: { minHeight: 22, padding: '1px 8px', fontSize: 11 },
+                                              onClick: () => setShowResolved(v => !v),
+                                              children: showResolved
+                                                ? `Hide Resolved / Ignored (${resolvedCards.length})`
+                                                : `Show Resolved / Ignored (${resolvedCards.length})`
+                                            }),
+                                            showResolved &&
+                                              jsx('div', {
+                                                className: 'r95-well',
+                                                style: { marginTop: 6, fontSize: 11, display: 'grid', gap: 4 },
+                                                children: resolvedCards.map(card => {
+                                                  const st = resolutions[findingKeyFor(card)]?.status
+                                                  return jsxs(
+                                                    'div',
+                                                    {
+                                                      style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+                                                      children: [
+                                                        jsx('span', {
+                                                          style: { color: '#555' },
+                                                          children: `[${String(st).toUpperCase()}] ${card.platform}: ${card.excerpt}`
+                                                        }),
+                                                        jsx('button', {
+                                                          type: 'button',
+                                                          className: 'r95-btn',
+                                                          style: { minHeight: 20, padding: '0 6px', fontSize: 10 },
+                                                          onClick: () => handleSetResolution(card, 'open'),
+                                                          children: 'Reopen'
                                                         })
                                                       ]
                                                     },
                                                     card.id
                                                   )
-                                                )
+                                                })
                                               })
-                                            ]
-                                          })
+                                          ]
                                         })
-                                  ]
-                                }),
+                                    ]
+                                  })
+                                })(),
 
                                 /* Action Plan */
                                 jsxs('div', {
@@ -1649,24 +2186,49 @@ function OpticReact95App({ ctx }) {
                                         jsx('legend', { children: 'Fix First · Risk Hygiene' }),
                                         jsx('div', {
                                           className: 'r95-well',
-                                          style: { display: 'flex', flexDirection: 'column', gap: 8 },
-                                          children: (currentReport.hygieneChecklist || []).length === 0
-                                            ? jsx('div', { children: 'Nothing urgent.' })
-                                            : (currentReport.hygieneChecklist || []).map(item =>
-                                            jsxs(
-                                              'div',
-                                              {
-                                                children: [
-                                                  jsx('div', {
-                                                    style: { fontWeight: 700 },
-                                                    children: `[${String(item.priority || 'medium').toUpperCase()}] ${item.title}`
-                                                  }),
-                                                  jsx('div', { style: { fontSize: 12, color: '#333' }, children: item.rationale })
-                                                ]
-                                              },
-                                              item.id
+                                          style: { display: 'flex', flexDirection: 'column', gap: 10 },
+                                          children: (() => {
+                                            const activeHyg = (currentReport.hygieneChecklist || []).filter(item => {
+                                              const st = resolutions[findingKeyFor(item)]?.status
+                                              return st !== 'fixed' && st !== 'ignored'
+                                            })
+                                            if (activeHyg.length === 0) return jsx('div', { children: 'Nothing urgent.' })
+                                            return activeHyg.map(item =>
+                                              jsxs(
+                                                'div',
+                                                {
+                                                  style: { paddingBottom: 8, borderBottom: '1px solid #e0e0e0' },
+                                                  children: [
+                                                    jsx('div', {
+                                                      style: { fontWeight: 700 },
+                                                      children: `[${String(item.priority || 'medium').toUpperCase()}] ${item.title}`
+                                                    }),
+                                                    jsx('div', { style: { fontSize: 12, color: '#333', marginTop: 2 }, children: item.rationale }),
+                                                    jsxs('div', {
+                                                      style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 },
+                                                      children: [
+                                                        jsx('button', {
+                                                          type: 'button',
+                                                          className: 'r95-btn r95-btn--primary',
+                                                          style: { minHeight: 22, padding: '1px 8px', fontSize: 11 },
+                                                          onClick: () => handleDispatchFindingToHermes(item),
+                                                          children: '\u26A1 Fix with Hermes'
+                                                        }),
+                                                        jsx('button', {
+                                                          type: 'button',
+                                                          className: 'r95-btn',
+                                                          style: { minHeight: 22, padding: '1px 8px', fontSize: 11 },
+                                                          onClick: () => handleSetResolution(item, 'fixed'),
+                                                          children: '\u2713 Mark Fixed'
+                                                        })
+                                                      ]
+                                                    })
+                                                  ]
+                                                },
+                                                item.id
+                                              )
                                             )
-                                          )
+                                          })()
                                         })
                                       ]
                                     }),
@@ -1746,7 +2308,13 @@ function OpticReact95App({ ctx }) {
                                 })(),
 
                                 currentReport && currentReport.readout && currentReport.readout.remediation
-                                  ? jsx(RemediationBlock, { remediation: currentReport.readout.remediation })
+                                  ? jsx(RemediationBlock, {
+                                      remediation: currentReport.readout.remediation,
+                                      lens: activeLensId,
+                                      onDispatchPrompt: (t, p) =>
+                                        dispatchHermesSession(t, p).catch(e => setErrorMsg(e?.message || String(e))),
+                                      onCopy: copyToClipboard
+                                    })
                                   : null,
 
                                 currentReport && currentReport.footprintSketch && (currentReport.footprintSketch.nodes || []).length

@@ -766,3 +766,153 @@ def hydrate_job_reports(job: Dict[str, Any]) -> Dict[str, Any]:
             reports_by_lens[lens] = rep
             markdown_by_lens[lens] = render_markdown_dossier(rep)
     return {**job, "reportsByLens": reports_by_lens, "markdownByLens": markdown_by_lens}
+
+
+def compute_drift_by_lens(jobs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Compare the latest completed audit against the previous completed audit per lens."""
+    completed = [j for j in jobs if j.get("status") == "completed" and (j.get("reportIds") or j.get("localReportIds"))]
+    if len(completed) < 2:
+        return {}
+    cur_job, prev_job = completed[0], completed[1]
+    cur_ids = cur_job.get("reportIds") or cur_job.get("localReportIds") or {}
+    prev_ids = prev_job.get("reportIds") or prev_job.get("localReportIds") or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for lens in VALID_LENSES:
+        cid, pid = cur_ids.get(lens), prev_ids.get(lens)
+        if not cid or not pid or cid == pid:
+            continue
+        cur_rep, prev_rep = load_report(cid), load_report(pid)
+        if not cur_rep or not prev_rep:
+            continue
+        c_scores = cur_rep.get("categoryScores") or {}
+        p_scores = prev_rep.get("categoryScores") or {}
+        deltas = {
+            k: int(c_scores.get(k, 0)) - int(p_scores.get(k, 0))
+            for k in ("narrativeClarity", "crossSourceConsistency", "policyRiskExposure", "privacyResidueHygiene")
+        }
+        cur_fixes = {str(f.get("title") or "").strip() for f in (cur_rep.get("readout") or {}).get("fixFirst") or [] if f.get("title")}
+        prev_fixes = {str(f.get("title") or "").strip() for f in (prev_rep.get("readout") or {}).get("fixFirst") or [] if f.get("title")}
+        out[lens] = {
+            "previousJobId": prev_job.get("jobId"),
+            "previousCreatedAt": prev_job.get("createdAt"),
+            "scoreDeltas": deltas,
+            "newFindings": sorted(cur_fixes - prev_fixes)[:6],
+            "resolvedFindings": sorted(prev_fixes - cur_fixes)[:6],
+        }
+    return out
+
+
+def simulate_what_if(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Instant 'What-If' simulator: test a new intended signal, draft bio/README text, and resolved findings."""
+    from .store import list_jobs
+
+    lens = normalize_lens(str(body.get("lens") or "career"))
+    region = normalize_region(str(body.get("region") or "global"))
+    base_scan_id = str(body.get("base_scan_id") or "").strip()
+    base_report = load_report(base_scan_id) if base_scan_id else None
+    jobs = list_jobs(limit=5)
+    latest_job = jobs[0] if jobs else {}
+    if base_report is None and latest_job:
+        rid = (latest_job.get("reportIds") or latest_job.get("localReportIds") or {}).get(lens)
+        if rid:
+            base_report = load_report(rid)
+
+    intended_signal = str(body.get("intended_signal") or (base_report or {}).get("intendedSignal") or "").strip()[:240]
+    draft_text = str(body.get("draft_text") or "").strip()[:6000]
+    resolved_keys = {str(k).strip().lower() for k in (body.get("resolved_keys") or []) if str(k).strip()}
+
+    sim_findings: List[det.Finding] = []
+    if base_report:
+        base_fixes = (base_report.get("readout") or {}).get("fixFirst") or []
+        for idx, fx in enumerate(base_fixes):
+            fid = str(fx.get("id") or f"sim-{idx}")
+            ftitle = str(fx.get("title") or "")
+            key_candidates = {fid.lower(), f"hyg-{fid}".lower(), f"ev-{fid}".lower(), ftitle.lower()}
+            if key_candidates & resolved_keys:
+                continue
+            sev = str(fx.get("priority") or "medium").lower()
+            if sev not in ("high", "medium", "low"):
+                sev = "medium"
+            kind = str(
+                fx.get("kind")
+                or ("secret" if any(w in ftitle.lower() for w in ("key", "token", "credential")) else "tone")
+            )
+            sim_findings.append(
+                det.Finding(
+                    id=fid,
+                    kind=kind,
+                    severity=sev,
+                    platform=str(fx.get("platform") or "Footprint"),
+                    title=ftitle,
+                    why=str(fx.get("why") or ""),
+                    fix=str(fx.get("fix") or ""),
+                )
+            )
+
+    base_facts = dict(latest_job.get("ontologyFacts") or {})
+    if draft_text and len(draft_text) >= 30:
+        sup = dict(base_facts.get("signalSupport") or {})
+        sup["independentSources"] = max(2, int(sup.get("independentSources") or 0) + 1)
+        base_facts["signalSupport"] = sup
+    if resolved_keys and base_facts.get("contradictions"):
+        if any(w in k for k in resolved_keys for w in ("disagree", "mismatch", "date", "contradict")):
+            base_facts["contradictions"] = []
+
+    redacted_draft = PiiRedactor().redact(draft_text) if draft_text else ""
+    out = run_optic_analysis(
+        lens=lens,
+        region=region,
+        intended_signal=intended_signal or "A clear, credible professional footprint",
+        quick_text=redacted_draft,
+        use_llm=False,
+        findings=sim_findings,
+        graph_facts=base_facts,
+    )
+    sim_rep = out["report"]
+    accounts = ((base_report or {}).get("publicFootprint") or {}).get("handles") or []
+    sim_readout = ro.build(
+        lens=lens,
+        intended_signal=sim_rep["intendedSignal"],
+        findings=sim_findings,
+        facts=base_facts,
+        coverage=(base_report or {}).get("coverage"),
+        accounts=accounts,
+        region=region,
+    )
+    ro.apply_to_report(sim_rep, sim_readout)
+
+    sim_audience_read = None
+    if bool(body.get("use_steering", True)) and steer.steering_status().get("available"):
+        try:
+            extra_working = list(sim_readout.get("working") or [])
+            if redacted_draft:
+                extra_working = [f"Drafted positioning/bio: {redacted_draft[:140]}"] + extra_working
+            sheet = steer.fact_sheet(
+                intended_signal=sim_rep["intendedSignal"],
+                accounts=accounts,
+                facts=base_facts,
+                fixes=sim_readout.get("fixFirst") or [],
+                working=extra_working,
+                lens=lens,
+                connectable=sim_readout.get("connectable") or [],
+                region=region,
+            )
+            res = steer.audience_reads(sheet, [lens], timeout=60.0)
+            if res.get("ok"):
+                sim_audience_read = (res.get("reads") or {}).get(lens)
+        except Exception:
+            sim_audience_read = None
+
+    base_scores = (base_report or {}).get("categoryScores") or {}
+    sim_scores = sim_rep.get("categoryScores") or {}
+    deltas = {
+        k: int(sim_scores.get(k, 0)) - int(base_scores.get(k, int(sim_scores.get(k, 0))))
+        for k in ("narrativeClarity", "crossSourceConsistency", "policyRiskExposure", "privacyResidueHygiene")
+    }
+    return {
+        "ok": True,
+        "simulatedReport": sim_rep,
+        "scoreDeltas": deltas,
+        "audienceRead": sim_audience_read,
+    }
+

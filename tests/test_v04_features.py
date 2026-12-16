@@ -523,4 +523,45 @@ def test_consent_offline_and_region_controls_work_end_to_end():
     assert "Context: India" in sheet
 
 
+def test_agentic_ui_replaces_passive_cya_box_and_supports_simulation():
+    src = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    assert "If you want to close or clean something" not in src
+    assert "you do this yourself" not in src
+    assert "Close ${item.name}:" not in src
+    assert "What-If Signal Simulator" in src
+    assert "Fix with Hermes" in src
+
+    bs = mod("backend.store")
+    runner = mod("backend.runner")
+
+    bs.clear_resolutions()
+    res = bs.set_resolution("sec-1", "fixed", "Leaked key")
+    assert res["sec-1"]["status"] == "fixed"
+    res2 = bs.set_resolution("sec-1", "open")
+    assert "sec-1" not in res2
+
+    out = runner.execute_zero_input_sweep(
+        lenses=["career"],
+        region="global",
+        age_18_affirmed=True,
+        first_party_consent=True,
+        probe_public_urls=False,
+        use_steering=False,
+    )
+    base_rep = out["reportsByLens"]["career"]
+    sim = runner.simulate_what_if({
+        "lens": "career",
+        "region": "global",
+        "base_scan_id": base_rep["scanId"],
+        "intended_signal": "Staff distributed systems engineer shipping reliable Rust services",
+        "draft_text": "Built and shipped a multi-region consensus engine in Rust serving 50k req/s with open benchmarks.",
+        "resolved_keys": [f["id"] for f in (base_rep.get("readout") or {}).get("fixFirst") or []],
+        "use_steering": False,
+    })
+    assert sim["ok"] is True
+    assert sim["simulatedReport"]["intendedSignal"].startswith("Staff distributed systems engineer")
+    assert isinstance(sim["scoreDeltas"], dict)
+
+
+
 

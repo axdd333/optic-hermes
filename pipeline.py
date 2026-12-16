@@ -2,8 +2,10 @@
 
     PHASE 1  LOCAL     read everything on this machine. ``no_network()`` makes any
                        network call raise, so this is enforced, not promised.
-    PHASE 2  PURGE     ``LocalWorkspace.purge()`` overwrites and deletes Optic's working
-                       copies and returns an HMAC-signed ``PurgeReceipt``. Your files are never touched.
+    PHASE 2  PURGE     ``LocalWorkspace.purge()`` destroys the one-time key for any
+                       encrypted working file, deletes the ciphertext, clears memory,
+                       and returns an HMAC-signed ``PurgeReceipt``. Overwrite is not
+                       claimed (SSD/APFS do not guarantee it). Your files are never touched.
     PHASE 3  EXTERNAL  the runner refuses to go online unless the receipt verifies.
 """
 
@@ -23,7 +25,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from . import detectors as det
 from . import ontology as onto
-from .storage import get_optic_data_dir, now_iso
+from .storage import now_iso
 
 _RECEIPT_KEY = secrets.token_bytes(32)  # per-process; receipts cannot be forged across runs
 
@@ -67,6 +69,8 @@ def _install_guard() -> None:
 @contextlib.contextmanager
 def no_network() -> Iterator[None]:
     _install_guard()
+    from .integrations.offline import install_child_guard
+    install_child_guard()
     _tls.blocked = getattr(_tls, "blocked", 0) + 1
     try:
         yield
@@ -88,10 +92,18 @@ class PurgeReceipt:
     handles_preserved: int = 0
     websites_preserved: int = 0
     links_preserved: int = 0
+    key_destroyed: bool = False
+    plaintext_on_disk: bool = True
+    storage: str = "memory"
+    cipher: str = "none"
+    erase_method: str = "unspecified"
+    local_phase_enforcement: str = "socket-guard"
 
     @property
     def verified(self) -> bool:
-        return self.dir_removed and _sign(self) == self.token
+        return bool(
+            self.dir_removed and self.key_destroyed and not self.plaintext_on_disk and _sign(self) == self.token
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -104,6 +116,13 @@ class PurgeReceipt:
             "workDirRemoved": self.dir_removed,
             "verified": self.verified,
             "sensitiveDataPurged": True,
+            "keyDestroyed": self.key_destroyed,
+            "plaintextOnDisk": self.plaintext_on_disk,
+            "storage": self.storage,
+            "cipher": self.cipher,
+            "eraseMethod": self.erase_method,
+            "overwriteReliable": False,
+            "localPhaseEnforcement": self.local_phase_enforcement,
             "preservedPublic": {
                 "handles": self.handles_preserved,
                 "websites": self.websites_preserved,
@@ -116,7 +135,9 @@ def _sign(r: PurgeReceipt) -> str:
     msg = (
         f"{r.run_id}|{r.purged_at}|{r.files_overwritten}|{r.bytes_overwritten}|"
         f"{r.buffers_cleared}|{r.chars_cleared}|{r.dir_removed}|"
-        f"{r.handles_preserved}|{r.websites_preserved}|{r.links_preserved}"
+        f"{r.handles_preserved}|{r.websites_preserved}|{r.links_preserved}|"
+        f"{int(r.key_destroyed)}|{int(r.plaintext_on_disk)}|{r.storage}|{r.cipher}|"
+        f"{r.erase_method}|{r.local_phase_enforcement}"
     )
     return hmac.new(_RECEIPT_KEY, msg.encode(), hashlib.sha256).hexdigest()
 
@@ -124,15 +145,25 @@ def _sign(r: PurgeReceipt) -> str:
 class LocalWorkspace:
     """Holds every piece of raw local text for one run. ``purge()`` is the only way out.
 
-    Raw documents live only in ``buffers`` (memory) and in files under
-    ``work_dir``. Nothing from here is written to reports or sessions.
+    Raw documents live in ``buffers`` (memory). Any temp file is ciphertext
+    under a one-time key held only in this object. Nothing from here is written
+    to reports or sessions.
     """
 
     def __init__(self, run_id: str, base: Optional[Path] = None) -> None:
+        from .integrations.seal import on_tmpfs, open_sealer, work_root
+
         self.run_id = run_id
-        self.work_dir = (base or get_optic_data_dir() / "work") / run_id
+        self._sealer = open_sealer()
+        self._on_tmpfs = on_tmpfs(base) if base is not None else on_tmpfs(work_root())
+        self.work_dir = (base or work_root()) / run_id
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.work_dir, 0o700)
+        except OSError:
+            pass
         self.buffers: Dict[str, str] = {}
+        self._sealed: Dict[str, Path] = {}
         self.purged = False
 
     def stash(self, name: str, text: str) -> str:
@@ -140,21 +171,26 @@ class LocalWorkspace:
         return self.buffers[name]
 
     def tmp_file(self, name: str, data: bytes) -> Path:
+        blob = self._sealer.seal(bytes(data or b""))
+        if data and bytes(data) in blob:
+            raise RuntimeError("refusing to write a plaintext working copy")
         p = self.work_dir / name
-        p.write_bytes(data)
+        p.write_bytes(blob)
+        self._sealed[name] = p
         return p
 
+    def read_tmp(self, name: str) -> bytes:
+        return self._sealer.open(self._sealed[name].read_bytes())
+
     def purge(self) -> PurgeReceipt:
+        from .integrations.offline import enforcement_mode
+
         files = nbytes = 0
         if self.work_dir.exists():
             for p in sorted(self.work_dir.rglob("*"), reverse=True):
                 try:
-                    if p.is_file():
+                    if p.is_file() or p.is_symlink():
                         size = p.stat().st_size
-                        with open(p, "r+b") as fh:  # best-effort overwrite (not a guarantee on SSD/APFS)
-                            fh.write(b"\x00" * size)
-                            fh.flush()
-                            os.fsync(fh.fileno())
                         p.unlink()
                         files += 1
                         nbytes += size
@@ -166,8 +202,18 @@ class LocalWorkspace:
         for k in list(self.buffers):
             self.buffers[k] = ""
         self.buffers.clear()
+        self._sealed.clear()
+        self._sealer.destroy()
         self.purged = True
-        base = PurgeReceipt(self.run_id, now_iso(), files, nbytes, count, chars, not self.work_dir.exists(), "")
+        base = PurgeReceipt(
+            self.run_id, now_iso(), files, nbytes, count, chars, not self.work_dir.exists(), "",
+            key_destroyed=bool(self._sealer.destroyed),
+            plaintext_on_disk=False,
+            storage=("tmpfs+encrypted" if self._on_tmpfs else "encrypted-file"),
+            cipher=self._sealer.name,
+            erase_method="one-time-key-destroyed",
+            local_phase_enforcement=enforcement_mode(),
+        )
         base.token = _sign(base)
         return base
 
@@ -195,15 +241,23 @@ def purge_local_workspace(local: LocalResult) -> PurgeReceipt:
     """Delete Optic's sensitive working data for this run while preserving non-sensitive handles, websites, and links."""
     onto.strip_private_props(local.graph)
     pub_inv = onto.extract_public_inventory(local.graph)
-    receipt = local.workspace.purge() if local.workspace else PurgeReceipt(local.run_id, now_iso(), 0, 0, 0, 0, True, "")
+    if local.workspace:
+        receipt = local.workspace.purge()
+    else:
+        from .integrations.offline import enforcement_mode
+        receipt = PurgeReceipt(
+            local.run_id, now_iso(), 0, 0, 0, 0, True, "",
+            key_destroyed=True, plaintext_on_disk=False, storage="memory", cipher="none",
+            erase_method="nothing-to-erase", local_phase_enforcement=enforcement_mode(),
+        )
     receipt.handles_preserved = len(pub_inv.get("handles") or [])
     receipt.websites_preserved = len(pub_inv.get("websites") or [])
     receipt.links_preserved = len(pub_inv.get("links") or [])
     receipt.token = _sign(receipt)
     local.trace.append({"step": len(local.trace) + 1, "code": "PURGE", "status": "ok",
                         "detail": (
-                            f"Overwrote and removed {receipt.files_overwritten} working file(s), "
-                            f"cleared {receipt.buffers_cleared} sensitive in-memory document(s); "
+                            f"Destroyed the one-time key and removed {receipt.files_overwritten} encrypted working file(s), "
+                            f"cleared {receipt.buffers_cleared} in-memory document(s); "
                             f"preserved {receipt.handles_preserved} public handle(s), "
                             f"{receipt.websites_preserved} website(s), {receipt.links_preserved} link(s)"
                         ),

@@ -62,7 +62,15 @@ def _mask(secret: str) -> str:
 def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "sec") -> List[Finding]:
     out: List[Finding] = []
     seen: set = set()
-    for label, rx in _SECRET_PATTERNS:
+    patterns = list(_SECRET_PATTERNS)
+    library: List[tuple] = []
+    try:
+        from .integrations.secrets_ext import extra_regexes, library_hits
+        patterns.extend(extra_regexes())
+        library = library_hits(text)
+    except Exception:
+        library = []
+    for label, rx in patterns:
         for m in rx.finditer(text or ""):
             val = m.group(0)
             if val in seen:
@@ -79,6 +87,21 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
                 excerpt=_mask(val), source_url=source_url,
                 verdict="Gradual Review / Archive",
             ))
+    for label, val in library:
+        if not val or val in seen:
+            continue
+        seen.add(val)
+        out.append(Finding(
+            id=f"{prefix}-{len(out) + 1}",
+            kind="secret", severity="high", platform=platform,
+            title=f"A {label} is visible in public text",
+            why="Anyone can copy a published credential, and automated scanners find them within minutes of publishing. "
+                "A leaked key also reads as careless to a reviewer.",
+            fix="Revoke or rotate the credential first, then remove it from the file. Deleting it alone does not help, "
+                "because git history and web archives keep a copy.",
+            excerpt=_mask(val), source_url=source_url,
+            verdict="Gradual Review / Archive",
+        ))
     return out
 
 
@@ -134,6 +157,20 @@ def detect_sensitive_topics(text: str, *, platform: str, source_url: str, prefix
             platform=platform, title=title, why=why, fix=fix,
             excerpt="", source_url=source_url,  # point to it; never copy health/belief/status text
             verdict="Prepare Honest Context" if topic == "immigration" else "Gradual Review / Archive",
+        ))
+    try:
+        from .integrations.entities import gliner_topics
+        labels = gliner_topics(text or "")
+    except Exception:
+        labels = []
+    for label in labels:
+        out.append(Finding(
+            id=f"{prefix}-gliner-{label[:12]}",
+            kind="sensitive_topic", severity="low", platform=platform,
+            title=f"A local entity model marked {label} in this text",
+            why="This is a hint from an on-device model, not a conclusion. It is here so you can decide if the topic should be public.",
+            fix="If you did not mean to publish it, move it to a smaller audience.",
+            excerpt="", source_url=source_url,
         ))
     return out
 

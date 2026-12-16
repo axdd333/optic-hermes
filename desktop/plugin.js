@@ -51,6 +51,87 @@ const LENS_TABS = [
 
 const LENS_BY_ID = Object.fromEntries(LENS_TABS.map(t => [t.id, t]))
 
+function FootprintMap({ sketch }) {
+  const [selected, setSelected] = useState(null)
+  const nodes = (sketch && sketch.nodes) || []
+  const edges = (sketch && sketch.edges) || []
+  const width = 420
+  const height = 260
+  const placed = nodes.map((node, i) => {
+    const angle = (-Math.PI / 2) + (i / Math.max(nodes.length, 1)) * Math.PI * 2
+    return {
+      ...node,
+      x: width / 2 + Math.cos(angle) * 96,
+      y: height / 2 + Math.sin(angle) * 78
+    }
+  })
+  const byId = Object.fromEntries(placed.map(n => [n.id, n]))
+  return jsxs('fieldset', {
+    className: 'r95-group',
+    children: [
+      jsx('legend', { children: 'Footprint map' }),
+      jsx('div', { className: 'r95-well', style: { fontSize: 12 }, children: 'Click a node to see what it connects to. Labels are already redacted.' }),
+      jsx('svg', {
+        viewBox: `0 0 ${width} ${height}`,
+        width: '100%',
+        height: 260,
+        role: 'img',
+        'aria-label': 'Footprint map',
+        children: [
+          ...edges.map((edge, i) => {
+            const a = byId[edge.src]
+            const b = byId[edge.dst]
+            if (!a || !b) return null
+            const hot = selected && (edge.src === selected || edge.dst === selected)
+            return jsx('line', {
+              x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+              stroke: hot ? '#060084' : '#848584',
+              strokeWidth: hot ? 2 : 1
+            }, `e${i}`)
+          }),
+          ...placed.map(node => jsxs('g', {
+            onClick: () => setSelected(node.id === selected ? null : node.id),
+            style: { cursor: 'pointer' },
+            children: [
+              jsx('circle', {
+                cx: node.x, cy: node.y, r: selected === node.id ? 8 : 6,
+                fill: selected === node.id ? '#060084' : '#dfdfdf',
+                stroke: '#0a0a0a'
+              }),
+              jsx('text', {
+                x: node.x, y: node.y + 16, textAnchor: 'middle', fontSize: 9, fill: '#0a0a0a',
+                children: String(node.label || node.type).slice(0, 28)
+              })
+            ]
+          }, node.id))
+        ]
+      })
+    ]
+  })
+}
+
+function RemediationBlock({ remediation }) {
+  const rem = remediation || {}
+  const closings = rem.accountDeletion || []
+  const brokers = rem.dataBrokers || []
+  if (!rem.history && !closings.length && !brokers.length) return null
+  return jsxs('fieldset', {
+    className: 'r95-group',
+    children: [
+      jsx('legend', { children: 'If you want to close or clean something' }),
+      jsxs('div', { className: 'r95-well', style: { fontSize: 12, display: 'grid', gap: 6 }, children: [
+        rem.note && jsx('div', { children: rem.note }),
+        rem.history && jsx('div', { children: rem.history }),
+        ...closings.map((item, i) => jsx('div', { children: `Close ${item.name}: ${item.url}` }, `c${i}`)),
+        brokers.length
+          ? jsx('div', { style: { marginTop: 4 }, children: 'Data-broker opt-out pages (you do this yourself):' })
+          : null,
+        ...brokers.map((item, i) => jsx('div', { children: `${item.name}: ${item.url}` }, `b${i}`))
+      ] })
+    ]
+  })
+}
+
 const REACT95_CSS = `
 #optic-r95 {
   --r95-canvas: #c6c6c6;
@@ -1607,6 +1688,14 @@ function OpticReact95App({ ctx }) {
                                     ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }, children: blocks })
                                     : null
                                 })(),
+
+                                currentReport && currentReport.readout && currentReport.readout.remediation
+                                  ? jsx(RemediationBlock, { remediation: currentReport.readout.remediation })
+                                  : null,
+
+                                currentReport && currentReport.footprintSketch && (currentReport.footprintSketch.nodes || []).length
+                                  ? jsx(FootprintMap, { sketch: currentReport.footprintSketch })
+                                  : null,
 
                                 /* Report Action Row */
                                 jsxs('div', {

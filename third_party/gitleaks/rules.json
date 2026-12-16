@@ -1,0 +1,38 @@
+{
+  "source": "https://github.com/gitleaks/gitleaks",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2019 Zachary Rice",
+  "note": "Regexes copied from gitleaks rule ids (config/gitleaks.toml). Subset only: the patterns Optic can apply to text it has already read. Not the gitleaks binary.",
+  "rules": [
+    {
+      "id": "aws-access-token",
+      "title": "AWS access key ID",
+      "regex": "\\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\\b"
+    },
+    {
+      "id": "npm-access-token",
+      "title": "npm access token",
+      "regex": "(?i)\\b(npm_[a-z0-9]{36})(?:[`'\"\\s;]|$)"
+    },
+    {
+      "id": "pypi-upload-token",
+      "title": "PyPI upload token",
+      "regex": "pypi-AgEIcHlwaS5vcmc[\\w-]{50,1000}"
+    },
+    {
+      "id": "sendgrid-api-token",
+      "title": "SendGrid API token",
+      "regex": "\\b(SG\\.[A-Za-z0-9=_\\-.]{66})(?:[`'\"\\s;]|$)"
+    },
+    {
+      "id": "slack-bot-token",
+      "title": "Slack bot token",
+      "regex": "xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*"
+    },
+    {
+      "id": "stripe-access-token",
+      "title": "Stripe access token",
+      "regex": "\\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:[`'\"\\s;]|$)"
+    }
+  ]
+}

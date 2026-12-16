@@ -30,6 +30,7 @@ from .. import identity as prof
 from .. import readout as ro
 from ..analyzer import render_markdown_dossier, run_optic_analysis
 from ..consistency import scan_consistency
+from ..integrations.enrich import annotate_facts, attach_external, attach_local, stamp_report
 from ..harvester import _harvest_hermes_memory, harvest_hermes_scope
 from ..netutil import Fetcher, make_default_fetcher
 from ..pipeline import (
@@ -71,6 +72,7 @@ def execute_zero_input_sweep(
     extra_website: str = "",
     emails: Optional[Iterable[str]] = None,
     check_breaches: bool = False,
+    hibp_password: Optional[str] = None,
     signal_overrides: Optional[Dict[str, str]] = None,
     probe_public_urls: bool = True,
     use_llm: bool = False,
@@ -243,7 +245,8 @@ def execute_zero_input_sweep(
             repos=harvest.get("localRepos") or [],
             snippets=collected_snippets,
         )
-        facts = onto.analyze(graph)
+        attach_local(graph, harvest)
+        facts = annotate_facts(graph, onto.analyze(graph))
         pub_inv = onto.extract_public_inventory(graph)
         emit(
             "LOCAL_GRAPH",
@@ -292,6 +295,7 @@ def execute_zero_input_sweep(
             rep["publicFootprint"] = pub_inv
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=local_findings, facts=facts,
                                              coverage=None, external_checked=False, accounts=handles_list))
+            stamp_report(rep, graph)
             save_report(rep)
             local_reports_by_lens[lens] = rep
             local_report_ids[lens] = rep["scanId"]
@@ -401,8 +405,11 @@ def execute_zero_input_sweep(
             emails=clean_emails,
             check_breaches=bool(check_breaches),
             candidate_platforms=["hackernews", "reddit", "bluesky"],
+            hibp_password=str(hibp_password or ""),
         )
         results, coverage = run_sources(plan, ctx, deadline_s=45.0)
+        plan.hibp_password = ""
+        hibp_password = None
         known = {(h["platform"], h["handle"].lower()) for h in handles_list} | rejected
         possible_profiles = [pp for pp in (coverage.get("possibleProfiles") or [])
                              if (prof.norm_platform(str(pp.get("platform", ""))), str(pp.get("target", "")).lstrip("@").lower()) not in known]
@@ -490,7 +497,8 @@ def execute_zero_input_sweep(
                 f = det.routine_finding(routine, platform=platform, source_url="")
                 onto._attach_finding(graph, me, f, phase=onto.PHASE_EXTERNAL)
 
-        facts = onto.analyze(graph)
+        attach_external(graph, results)
+        facts = annotate_facts(graph, onto.analyze(graph))
         pub_inv = onto.extract_public_inventory(graph)
         all_findings = onto.graph_to_findings(graph)
 
@@ -532,6 +540,7 @@ def execute_zero_input_sweep(
                  "reason": c.get("reason", "")} for c in candidates]
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=all_findings, facts=facts,
                                              coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list))
+            stamp_report(rep, graph)
             save_report(rep)
             reports_by_lens[lens] = rep
             report_ids[lens] = rep["scanId"]

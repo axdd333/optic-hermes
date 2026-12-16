@@ -1,0 +1,13 @@
+# Optional adapters. The audit still runs if these are missing;
+# each integration degrades on ImportError. See THIRD_PARTY.md.
+networkx>=3
+Pillow>=10
+ImageHash>=4.3
+pypdf>=4
+python-docx>=1.1
+pdfplumber>=0.11
+mf2py>=1.1
+detect-secrets>=1.5
+cryptography>=42
+pyrage>=1.0
+Faker>=24

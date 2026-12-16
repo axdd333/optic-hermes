@@ -119,6 +119,11 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
     fixes = rank_fixes(findings, lens)
     working = list(facts.get("strengths") or [])
     unchecked = _unchecked(coverage)
+    try:
+        from .integrations.remediation import build as build_remediation
+        remediation = build_remediation(lens=lens, findings=findings, accounts=accounts or [])
+    except Exception:
+        remediation = {}
     high = [f for f in fixes if f["priority"] == "high"]
 
     if high:
@@ -133,7 +138,7 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
     elif unchecked:
         headline += f" Couldn't check {len(unchecked)} place{'s' if len(unchecked) > 1 else ''}, so this may be incomplete."
 
-    chains = facts.get("exposureChains") or []
+    chains = facts.get("linkagePaths") or facts.get("exposureChains") or []
     if _lens(lens) not in ("shadow", "visa"):
         chains = [c for c in chains if c.get("severity") == "high"]
 
@@ -152,6 +157,8 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
         # Optic lists what it knows so you can check it is complete; it never advises leaving anything out.
         "accountsToList": [{"platform": a["platform"], "handle": a["handle"]} for a in (accounts or [])]
         if _lens(lens) == "visa" else [],
+        "knownFor": list(facts.get("knownFor") or [])[:6],
+        "remediation": remediation,
     }
 
 
@@ -210,6 +217,20 @@ def to_markdown(report: Dict[str, Any]) -> str:
         lines += [f"- {a['platform']}: {a['handle']}" for a in r["accountsToList"]]
         lines += ["", "Some visa forms ask for every social account used in the last five years. Check this list is complete, "
                   "including old or inactive accounts. Optic does not give legal advice.", ""]
+    if r.get("knownFor"):
+        lines += ["## What you're known for", ", ".join(r["knownFor"]) + ".", ""]
+    rem = r.get("remediation") or {}
+    if rem.get("history") or rem.get("accountDeletion") or rem.get("dataBrokers"):
+        lines += ["## If you want to close or clean something", rem.get("note") or ""]
+        if rem.get("history"):
+            lines += ["", rem["history"]]
+        for item in rem.get("accountDeletion") or []:
+            lines.append(f"- Close {item.get('name')}: {item.get('url')}")
+        if rem.get("dataBrokers"):
+            lines += ["", "Data-broker opt-out pages (you do this yourself; Optic does not send them anything):"]
+            for item in rem["dataBrokers"]:
+                lines.append(f"- {item.get('name')}: {item.get('url')}")
+        lines.append("")
     if r.get("unchecked"):
         lines += ["## Couldn't check", *[f"- {u}" for u in r["unchecked"]], ""]
     return "\n".join(lines).rstrip() + "\n"

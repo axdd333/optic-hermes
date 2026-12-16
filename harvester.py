@@ -142,6 +142,13 @@ def _is_forbidden_file(path: Path) -> bool:
 
 def _read_docx_text(path: Path) -> str:
     try:
+        from .integrations.documents import extract_docx_text
+        text = extract_docx_text(path)
+        if text.strip():
+            return text[:15000]
+    except Exception:
+        pass
+    try:
         with zipfile.ZipFile(path, "r") as zf:
             if "word/document.xml" not in zf.namelist():
                 return ""
@@ -154,7 +161,14 @@ def _read_docx_text(path: Path) -> str:
 
 
 def _read_pdf_text(path: Path) -> str:
-    """Best-effort local PDF text extraction (pypdf/pymupdf if available, else raw text fallback)."""
+    """Best-effort local PDF text extraction (pdfplumber/pypdf/pymupdf if available, else raw text fallback)."""
+    try:
+        from .integrations.documents import extract_pdf_text
+        text = extract_pdf_text(path)
+        if text.strip():
+            return text[:15000]
+    except Exception:
+        pass
     for mod_name in ("pypdf", "PyPDF2"):
         try:
             mod = __import__(mod_name)

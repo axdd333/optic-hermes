@@ -563,5 +563,41 @@ def test_agentic_ui_replaces_passive_cya_box_and_supports_simulation():
     assert isinstance(sim["scoreDeltas"], dict)
 
 
+def test_topology_sketch_strips_plumbing_nodes_and_skips_test_fixture_secrets():
+    onto = mod("ontology")
+    enrich = mod("integrations.enrich")
+    sec_ext = mod("integrations.secrets_ext")
+    det = mod("detectors")
+
+    assert sec_ext._TEST_PATH_RX.search("tests/test_integrations.py")
+    assert sec_ext._TEST_PATH_RX.search("src/fixtures/dummy_keys.json")
+    assert not sec_ext._TEST_PATH_RX.search("src/config/prod.env")
+
+    g = onto.FootprintGraph()
+    me = g.node("Person", "You", key="self")
+    gh = g.node("Identity", "GitHub @axdd333", key="github:axdd333", props={"platform": "github", "handle": "axdd333"})
+    noisy = g.node("Surface", "Local Git Workspace item loc-1", key="noisy-1")
+    topic = g.node("Topic", "AI agents", key="AI agents")
+    g.edge(me, "owns", gh)
+    g.edge(gh, "links_to", noisy)
+    g.edge(noisy, "demonstrates", topic)
+    onto._attach_finding(
+        g,
+        noisy,
+        det.Finding(id="f1", kind="email_exposure", severity="medium", platform="GitHub", title="Commit email visible", why="w", fix="f"),
+        phase="local",
+    )
+
+    sk = enrich.sketch(g)
+    labels = [n["label"] for n in sk["nodes"]]
+    assert not any("Local Git Workspace item" in l for l in labels)
+    lanes = {n["lane"] for n in sk["nodes"]}
+    assert {"identity", "signal", "exposure"} <= lanes
+    # Bridged edges connect GitHub @axdd333 directly across the collapsed noisy node
+    gh_edges = [e for e in sk["edges"] if e["src"] == gh.id or e["dst"] == gh.id]
+    assert len(gh_edges) >= 2
+
+
+
 
 

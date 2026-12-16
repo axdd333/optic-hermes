@@ -68,9 +68,20 @@ def library_hits(text: str) -> List[Tuple[str, str]]:
     return found
 
 
+_TEST_PATH_RX = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|fixtures?|testdata|mocks?|examples?|spec)(?:/|$)|"
+    r"(?:^|/)test_[^/]+$|_test\.[^/]+$|\.spec\.[^/]+$",
+    re.I,
+)
+
+
 def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", prefix: str = "gitsec",
                           timeout_s: float = 10.0):
-    """Scan local git commit history offline with the `gitleaks` CLI (MIT) when installed."""
+    """Scan local git commit history offline with the `gitleaks` CLI (MIT) when installed.
+
+    Skips test fixtures/mock directories and well-known RFC/AWS example placeholders so
+    unit-test files (e.g. AKIAIOSFODNN7EXAMPLE in tests/) do not trigger false positives.
+    """
     import shutil
     import subprocess
     from .. import detectors as det
@@ -90,27 +101,35 @@ def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", p
         )
         raw_out = (proc.stdout or "").strip()
         if raw_out.startswith("["):
-            for item in json.loads(raw_out)[:15]:
+            for item in json.loads(raw_out)[:30]:
+                fpath = str(item.get("File") or "").replace("\\", "/")
+                if _TEST_PATH_RX.search(fpath):
+                    continue
+                match_hint = str(item.get("Match") or "")
+                if "EXAMPLE" in match_hint.upper() or "DUMMY" in match_hint.upper() or "FAKE" in match_hint.upper():
+                    continue
                 rule = str(item.get("Description") or item.get("RuleID") or "Secret")
-                fpath = str(item.get("File") or "")
-                commit = str(item.get("Commit") or "")[:8]
-                key = (rule, fpath, commit)
+                # Generic API Key rules inside source test/config templates have high noise; group by file
+                key = (rule, fpath)
                 if key in seen:
                     continue
                 seen.add(key)
+                commit = str(item.get("Commit") or "")[:8]
                 loc = f"{repo_name}/{fpath}" + (f" (commit {commit})" if commit else "")
                 findings.append(det.Finding(
                     id=f"{prefix}-{len(findings) + 1}",
                     kind="secret",
                     severity="high",
                     platform=platform,
-                    title=f"{rule} found in git history of {repo_name}",
+                    title=f"{rule} in {repo_name}/{Path(fpath).name}",
                     why="Credentials committed to git history stay recoverable even after deleting the file.",
                     fix="Revoke and rotate the credential first, then scrub git history (e.g. git filter-repo) before pushing.",
                     excerpt=f"[REDACTED] in {loc[:120]}",
                     source_url=loc,
                     verdict="Gradual Review / Archive",
                 ))
+                if len(findings) >= 8:
+                    break
     except Exception:
         return []
     return findings

@@ -51,61 +51,461 @@ const LENS_TABS = [
 
 const LENS_BY_ID = Object.fromEntries(LENS_TABS.map(t => [t.id, t]))
 
-function FootprintMap({ sketch }) {
-  const [selected, setSelected] = useState(null)
-  const nodes = (sketch && sketch.nodes) || []
-  const edges = (sketch && sketch.edges) || []
-  const width = 420
-  const height = 260
-  const placed = nodes.map((node, i) => {
-    const angle = (-Math.PI / 2) + (i / Math.max(nodes.length, 1)) * Math.PI * 2
-    return {
-      ...node,
-      x: width / 2 + Math.cos(angle) * 96,
-      y: height / 2 + Math.sin(angle) * 78
+const TOPOLOGY_LANES = [
+  { id: 'identity', title: 'IDENTITIES & ACCOUNTS', x: 16, w: 214, accent: '#55ffff', fill: '#0b2230' },
+  { id: 'surface', title: 'SURFACES & PROOF', x: 254, w: 214, accent: '#82b1ff', fill: '#101d36' },
+  { id: 'signal', title: 'DEMONSTRATED SIGNAL', x: 492, w: 214, accent: '#55ff88', fill: '#0d2618' },
+  { id: 'exposure', title: 'EXPOSURES & FRICTION', x: 730, w: 214, accent: '#ff6b6b', fill: '#2c1115' }
+]
+
+const REL_LABELS = {
+  owns: 'owns',
+  same_handle: 'reuses username with',
+  links_to: 'links directly to',
+  authored_by: 'authored by',
+  claims: 'asserts claim',
+  demonstrates: 'demonstrates skill',
+  supports: 'backs positioning',
+  contradicts: 'contradicts',
+  exposes: 'exposes',
+  evidences: 'triggers finding'
+}
+
+function classifyMapLane(node) {
+  if (node.lane && TOPOLOGY_LANES.some(l => l.id === node.lane)) return node.lane
+  const t = String(node.type || '')
+  if (t === 'Person' || t === 'Identity' || t === 'ContactPoint' || t === 'Location') return 'identity'
+  if (t === 'Surface' || t === 'Artifact' || t === 'Claim' || t === 'Organization') return 'surface'
+  if (t === 'Topic') return 'signal'
+  return 'exposure'
+}
+
+function isNoisyMapNode(node) {
+  if (!node) return true
+  if (node.type === 'Credential' || node.type === 'Audience' || node.type === 'Signal') return true
+  const lbl = String(node.label || '').trim()
+  if (!lbl) return true
+  if (/^Local Git Workspace item\b/i.test(lbl)) return true
+  if (/^Hermes Memory \(Local\)$/i.test(lbl)) return true
+  if (/\[REDACTED\] in [^\s]*\/tests?\b/i.test(lbl) || /in optic-hermes\/t/i.test(lbl)) return true
+  return false
+}
+
+function cleanMapLabel(raw) {
+  return String(raw || '')
+    .replace(/\s+\(local\)$/i, '')
+    .replace(/^Detected a /i, '')
+    .replace(/,\s*$/, '')
+    .trim()
+}
+
+function FootprintMap({ sketch, onDispatchPrompt }) {
+  const [selectedId, setSelectedId] = useState(null)
+  const [hoveredId, setHoveredId] = useState(null)
+  const [filterMode, setFilterMode] = useState('all') // 'all' | 'risk' | 'proof'
+
+  const rawNodes = (sketch && sketch.nodes) || []
+  const rawEdges = (sketch && sketch.edges) || []
+
+  // Client-side cleanup & edge-bridging so even previously saved reports render clean & deduplicated
+  const droppedIds = new Set()
+  const seenKeys = new Set()
+  const baseNodes = []
+  for (const n of rawNodes) {
+    if (isNoisyMapNode(n)) {
+      droppedIds.add(n.id)
+      continue
     }
+    const lane = classifyMapLane(n)
+    const label = cleanMapLabel(n.label || n.type)
+    const dedupeKey = `${lane}:${label.toLowerCase()}`
+    if (seenKeys.has(dedupeKey)) {
+      droppedIds.add(n.id)
+      continue
+    }
+    seenKeys.add(dedupeKey)
+    baseNodes.push({ ...n, lane, cleanLabel: label })
+  }
+
+  // Filter by mode
+  const modeFiltered = baseNodes.filter(n => {
+    if (filterMode === 'risk') return n.lane === 'identity' || n.lane === 'surface' || n.lane === 'exposure'
+    if (filterMode === 'proof') return n.lane === 'identity' || n.lane === 'surface' || n.lane === 'signal'
+    return true
   })
+
+  // Cap per lane so columns remain balanced & readable
+  const byLane = { identity: [], surface: [], signal: [], exposure: [] }
+  for (const n of modeFiltered) {
+    if (byLane[n.lane] && byLane[n.lane].length < 9) byLane[n.lane].push(n)
+  }
+
+  const keptNodes = [
+    ...byLane.identity,
+    ...byLane.surface,
+    ...byLane.signal,
+    ...byLane.exposure
+  ]
+  const keptSet = new Set(keptNodes.map(n => n.id))
+
+  // Build direct + 1-hop bridged edges across dropped plumbing nodes
+  const inMap = {}
+  const outMap = {}
+  for (const e of rawEdges) {
+    if (!outMap[e.src]) outMap[e.src] = []
+    if (!inMap[e.dst]) inMap[e.dst] = []
+    outMap[e.src].push(e)
+    inMap[e.dst].push(e)
+  }
+  const edgeKeys = new Set()
+  const edges = []
+  for (const e of rawEdges) {
+    if (keptSet.has(e.src) && keptSet.has(e.dst) && e.src !== e.dst) {
+      const k = `${e.src}|${e.dst}|${e.rel}`
+      if (!edgeKeys.has(k)) {
+        edgeKeys.add(k)
+        edges.push(e)
+      }
+    }
+  }
+  for (const mid of droppedIds) {
+    const parents = (inMap[mid] || []).filter(e => keptSet.has(e.src))
+    const children = (outMap[mid] || []).filter(e => keptSet.has(e.dst))
+    for (const pe of parents.slice(0, 3)) {
+      for (const ce of children.slice(0, 4)) {
+        if (pe.src !== ce.dst) {
+          const k = `${pe.src}|${ce.dst}|${ce.rel}`
+          if (!edgeKeys.has(k)) {
+            edgeKeys.add(k)
+            edges.push({ src: pe.src, dst: ce.dst, rel: ce.rel })
+          }
+        }
+      }
+    }
+  }
+
+  const maxRows = Math.max(
+    1,
+    byLane.identity.length,
+    byLane.surface.length,
+    byLane.signal.length,
+    byLane.exposure.length
+  )
+  const rowH = 38
+  const topPad = 48
+  const svgW = 960
+  const svgH = Math.max(230, topPad + maxRows * rowH + 22)
+
+  // Assign exact non-overlapping coordinates per lane
+  const laneMetaById = Object.fromEntries(TOPOLOGY_LANES.map((l, idx) => [l.id, { ...l, colIndex: idx }]))
+  const placed = []
+  for (const lane of TOPOLOGY_LANES) {
+    const list = byLane[lane.id] || []
+    list.forEach((n, rowIdx) => {
+      placed.push({
+        ...n,
+        colIndex: laneMetaById[lane.id].colIndex,
+        boxX: lane.x,
+        boxY: topPad + rowIdx * rowH,
+        boxW: lane.w,
+        boxH: 30,
+        accent: lane.accent,
+        fill: lane.fill
+      })
+    })
+  }
   const byId = Object.fromEntries(placed.map(n => [n.id, n]))
+
+  const focusId = hoveredId || selectedId
+  const connectedIds = new Set()
+  if (focusId) {
+    connectedIds.add(focusId)
+    for (const e of edges) {
+      if (e.src === focusId) connectedIds.add(e.dst)
+      if (e.dst === focusId) connectedIds.add(e.src)
+    }
+  }
+
+  const selectedNode = selectedId ? byId[selectedId] || null : null
+  const selectedConnections = selectedNode
+    ? edges
+        .filter(e => e.src === selectedNode.id || e.dst === selectedNode.id)
+        .map(e => {
+          const otherId = e.src === selectedNode.id ? e.dst : e.src
+          const other = byId[otherId]
+          if (!other) return null
+          const verb = REL_LABELS[e.rel] || e.rel
+          return {
+            dir: e.src === selectedNode.id ? 'out' : 'in',
+            verb,
+            other
+          }
+        })
+        .filter(Boolean)
+    : []
+
   return jsxs('fieldset', {
     className: 'r95-group',
     children: [
-      jsx('legend', { children: 'Footprint map' }),
-      jsx('div', { className: 'r95-well', style: { fontSize: 12 }, children: 'Click a node to see what it connects to. Labels are already redacted.' }),
-      jsx('svg', {
-        viewBox: `0 0 ${width} ${height}`,
-        width: '100%',
-        height: 260,
-        role: 'img',
-        'aria-label': 'Footprint map',
+      jsx('legend', { children: `Footprint Topology (${placed.length} nodes · ${edges.length} links)` }),
+      jsxs('div', {
+        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
         children: [
-          ...edges.map((edge, i) => {
-            const a = byId[edge.src]
-            const b = byId[edge.dst]
-            if (!a || !b) return null
-            const hot = selected && (edge.src === selected || edge.dst === selected)
-            return jsx('line', {
-              x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-              stroke: hot ? '#060084' : '#848584',
-              strokeWidth: hot ? 2 : 1
-            }, `e${i}`)
-          }),
-          ...placed.map(node => jsxs('g', {
-            onClick: () => setSelected(node.id === selected ? null : node.id),
-            style: { cursor: 'pointer' },
+          jsxs('div', {
+            style: { display: 'flex', gap: 4, flexWrap: 'wrap' },
             children: [
-              jsx('circle', {
-                cx: node.x, cy: node.y, r: selected === node.id ? 8 : 6,
-                fill: selected === node.id ? '#060084' : '#dfdfdf',
-                stroke: '#0a0a0a'
-              }),
-              jsx('text', {
-                x: node.x, y: node.y + 16, textAnchor: 'middle', fontSize: 9, fill: '#0a0a0a',
-                children: String(node.label || node.type).slice(0, 28)
-              })
+              [
+                ['all', 'All Topology'],
+                ['risk', 'Exposures & Linkage'],
+                ['proof', 'Proof & Skills']
+              ].map(([mId, mLabel]) =>
+                jsx(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'r95-btn',
+                    style: {
+                      minHeight: 22,
+                      padding: '1px 8px',
+                      fontSize: 11,
+                      background: filterMode === mId ? '#060084' : undefined,
+                      color: filterMode === mId ? '#fff' : undefined
+                    },
+                    onClick: () => {
+                      setFilterMode(mId)
+                      setSelectedId(null)
+                    },
+                    children: mLabel
+                  },
+                  mId
+                )
+              )
             ]
-          }, node.id))
+          }),
+          jsxs('div', {
+            style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 11, color: '#333' },
+            children: [
+              jsx('span', { children: 'Hover or click any node to trace how identities connect to proof & exposures.' }),
+              selectedNode &&
+                jsx('button', {
+                  type: 'button',
+                  className: 'r95-btn',
+                  style: { minHeight: 20, padding: '0 6px', fontSize: 10 },
+                  onClick: () => setSelectedId(null),
+                  children: 'Clear Focus'
+                })
+            ]
+          })
         ]
-      })
+      }),
+
+      /* ── High-Contrast 4-Lane CRT Topology Board ── */
+      jsx('div', {
+        className: 'r95-crt',
+        style: { padding: 8, overflowX: 'auto' },
+        children: jsx('svg', {
+          viewBox: `0 0 ${svgW} ${svgH}`,
+          width: '100%',
+          style: { minWidth: 680, display: 'block' },
+          role: 'img',
+          'aria-label': 'Footprint topology map',
+          children: [
+            /* Column headers & subtle lane guides */
+            ...TOPOLOGY_LANES.map(lane =>
+              jsxs(
+                'g',
+                {
+                  children: [
+                    jsx('rect', {
+                      x: lane.x - 4,
+                      y: 8,
+                      width: lane.w + 8,
+                      height: svgH - 16,
+                      fill: 'rgba(255,255,255,0.025)',
+                      stroke: 'rgba(255,255,255,0.08)',
+                      strokeWidth: 1
+                    }),
+                    jsx('text', {
+                      x: lane.x + 6,
+                      y: 26,
+                      fill: lane.accent,
+                      fontSize: 10,
+                      fontWeight: 700,
+                      fontFamily: 'var(--r95-mono)',
+                      children: `${lane.title} (${(byLane[lane.id] || []).length})`
+                    }),
+                    jsx('line', {
+                      x1: lane.x,
+                      y1: 34,
+                      x2: lane.x + lane.w,
+                      y2: 34,
+                      stroke: lane.accent,
+                      strokeOpacity: 0.35,
+                      strokeWidth: 1
+                    })
+                  ]
+                },
+                `lane-${lane.id}`
+              )
+            ),
+
+            /* Smooth Bezier Edges */
+            ...edges.map((edge, i) => {
+              const a = byId[edge.src]
+              const b = byId[edge.dst]
+              if (!a || !b) return null
+              const isHot = focusId && (edge.src === focusId || edge.dst === focusId)
+              const isDim = focusId && !isHot
+              const y1 = a.boxY + a.boxH / 2
+              const y2 = b.boxY + b.boxH / 2
+              let dPath = ''
+              if (a.colIndex === b.colIndex) {
+                const xEdge = a.colIndex <= 1 ? a.boxX : a.boxX + a.boxW
+                const arcOffset = a.colIndex <= 1 ? -22 : 22
+                dPath = `M ${xEdge} ${y1} C ${xEdge + arcOffset} ${y1}, ${xEdge + arcOffset} ${y2}, ${xEdge} ${y2}`
+              } else {
+                const left = a.colIndex < b.colIndex ? a : b
+                const right = a.colIndex < b.colIndex ? b : a
+                const x1 = left.boxX + left.boxW
+                const ly1 = left.boxY + left.boxH / 2
+                const x2 = right.boxX
+                const ry2 = right.boxY + right.boxH / 2
+                const midX = (x1 + x2) / 2
+                dPath = `M ${x1} ${ly1} C ${midX} ${ly1}, ${midX} ${ry2}, ${x2} ${ry2}`
+              }
+              const riskEdge = a.lane === 'exposure' || b.lane === 'exposure' || edge.rel === 'contradicts'
+              const strokeColor = isHot
+                ? riskEdge
+                  ? '#ff6b6b'
+                  : '#55ffff'
+                : riskEdge
+                  ? 'rgba(255,107,107,0.42)'
+                  : 'rgba(130,177,255,0.34)'
+              return jsx(
+                'path',
+                {
+                  d: dPath,
+                  fill: 'none',
+                  stroke: strokeColor,
+                  strokeWidth: isHot ? 2.2 : 1.15,
+                  strokeOpacity: isDim ? 0.12 : 1
+                },
+                `edge-${i}`
+              )
+            }),
+
+            /* Clean Non-Overlapping Pill Nodes */
+            ...placed.map(node => {
+              const isSelected = selectedId === node.id
+              const isConnected = !focusId || connectedIds.has(node.id)
+              const shortText =
+                node.cleanLabel.length > 26 ? `${node.cleanLabel.slice(0, 25)}\u2026` : node.cleanLabel
+              return jsxs(
+                'g',
+                {
+                  style: { cursor: 'pointer', opacity: isConnected ? 1 : 0.24 },
+                  onMouseEnter: () => setHoveredId(node.id),
+                  onMouseLeave: () => setHoveredId(prev => (prev === node.id ? null : prev)),
+                  onClick: () => setSelectedId(prev => (prev === node.id ? null : node.id)),
+                  children: [
+                    jsx('title', { children: `${node.type}: ${node.cleanLabel}` }),
+                    jsx('rect', {
+                      x: node.boxX,
+                      y: node.boxY,
+                      width: node.boxW,
+                      height: node.boxH,
+                      fill: isSelected ? '#1a3568' : node.fill,
+                      stroke: isSelected ? '#ffff55' : node.accent,
+                      strokeWidth: isSelected ? 2 : 1.1
+                    }),
+                    jsx('circle', {
+                      cx: node.boxX + 11,
+                      cy: node.boxY + node.boxH / 2,
+                      r: 3.5,
+                      fill: isSelected ? '#ffff55' : node.accent
+                    }),
+                    jsx('text', {
+                      x: node.boxX + 20,
+                      y: node.boxY + 19,
+                      fill: isSelected ? '#ffff55' : '#f2f5ff',
+                      fontSize: 11,
+                      fontFamily: 'var(--r95-mono)',
+                      children: shortText
+                    })
+                  ]
+                },
+                node.id
+              )
+            })
+          ]
+        })
+      }),
+
+      /* ── Selected Node Inspector Drawer ── */
+      selectedNode &&
+        jsxs('div', {
+          className: 'r95-well',
+          style: { marginTop: 6, fontSize: 12, display: 'grid', gap: 6, background: '#f5f8ff' },
+          children: [
+            jsxs('div', {
+              style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+              children: [
+                jsxs('div', {
+                  children: [
+                    jsx('span', {
+                      className: 'r95-badge',
+                      style: {
+                        background: selectedNode.lane === 'exposure' ? '#990000' : '#060084',
+                        color: '#fff',
+                        marginRight: 6
+                      },
+                      children: selectedNode.type
+                    }),
+                    jsx('strong', { children: selectedNode.cleanLabel })
+                  ]
+                }),
+                onDispatchPrompt &&
+                  jsx('button', {
+                    type: 'button',
+                    className: 'r95-btn r95-btn--primary',
+                    style: { minHeight: 22, padding: '1px 8px', fontSize: 11 },
+                    onClick: () =>
+                      onDispatchPrompt(
+                        `Optic Topology · ${selectedNode.cleanLabel.slice(0, 42)}`,
+                        `In my Optic footprint topology, inspect "${selectedNode.cleanLabel}" (${selectedNode.type}) and its connected surfaces (${selectedConnections
+                          .map(c => `${c.verb} ${c.other.cleanLabel}`)
+                          .join('; ')}). Tell me what an external reviewer infers from this chain and help me clean up or strengthen it.`
+                      ),
+                    children:
+                      selectedNode.lane === 'exposure'
+                        ? '\u26A1 Fix This Exposure in Hermes'
+                        : '\u26A1 Inspect Chain in Hermes'
+                  })
+              ]
+            }),
+            selectedConnections.length === 0
+              ? jsx('div', { style: { color: '#555', fontSize: 11 }, children: 'Standalone signal node (no cross-surface links in current filter).' })
+              : jsx('div', {
+                  style: { display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11 },
+                  children: selectedConnections.map((c, idx) =>
+                    jsx(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'r95-btn',
+                        style: { minHeight: 20, padding: '1px 7px', fontSize: 11 },
+                        onClick: () => setSelectedId(c.other.id),
+                        children:
+                          c.dir === 'out'
+                            ? `\u2192 ${c.verb}: ${c.other.cleanLabel}`
+                            : `\u2190 ${c.other.cleanLabel} (${c.verb})`
+                      },
+                      `${c.other.id}-${idx}`
+                    )
+                  )
+                })
+          ]
+        })
     ]
   })
 }
@@ -2318,7 +2718,11 @@ function OpticReact95App({ ctx }) {
                                   : null,
 
                                 currentReport && currentReport.footprintSketch && (currentReport.footprintSketch.nodes || []).length
-                                  ? jsx(FootprintMap, { sketch: currentReport.footprintSketch })
+                                  ? jsx(FootprintMap, {
+                                      sketch: currentReport.footprintSketch,
+                                      onDispatchPrompt: (t, p) =>
+                                        dispatchHermesSession(t, p).catch(e => setErrorMsg(e?.message || String(e)))
+                                    })
                                   : null,
 
                                 /* Report Action Row */

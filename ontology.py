@@ -534,6 +534,8 @@ _CHAIN_KINDS = {"email_exposure", "location", "secret", "breach", "identity_link
 
 
 def _surface_name(n: Node) -> str:
+    if n.label.startswith("Lookalike domains "):
+        return f"lookalikes of {n.label[len('Lookalike domains '):].strip()}"
     if n.type == "Identity":
         return f"{n.props.get('platform', '').capitalize() or 'an account'} @{n.props.get('handle', '')}".strip()
     return re.sub(r"\s+@", " @", n.label)

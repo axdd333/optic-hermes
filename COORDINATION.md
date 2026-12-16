@@ -26,16 +26,16 @@ Open-source adapters wired into the existing three-phase audit:
 Existing files (small hooks only; no renames and no reformatting):
 
 - `pipeline.py` — encrypted temp files, honest receipt, child-process offline guard
-- `detectors.py` — gitleaks / detect-secrets / optional GLiNER
+- `detectors.py` — gitleaks / detect-secrets / optional GLiNER; separate wording for keys in local files and in public text
 - `scrubber.py` — card numbers and optional Presidio
 - `harvester.py` — pdfplumber / python-docx before the stdlib fallback
 - `identity.py` — profile URLs for the extra username sites
 - `sources.py` — username search, headers, mf2, crt.sh, lookalikes, HIBP
 - `readout.py` — known-for line and remediation section
-- `backend/runner.py` — calls `integrations.enrich` and accepts `hibp_password`
+- `backend/runner.py` — calls `integrations.enrich`, accepts `hibp_password`, and returns `draftCheck` from `/simulate`
 - `steering.py` — optional local backends
 - `__init__.py` — those fields in the compact tool result
-- `desktop/plugin.js` — footprint map and remediation block
+- `desktop/plugin.js` — compact Windows 95 UI, setup wizard, footprint map and remediation block
 - `plugin.yaml` — version 1.0.0
 
 New files:
@@ -43,6 +43,8 @@ New files:
 - `integrations/`
 - `third_party/` (includes `third_party/copyleft/`)
 - `tests/test_integrations.py`
+- `backend/draft_check.py` and `tests/test_draft_check.py` (Test a Draft)
+- `desktop/preview/` (browser preview against the real backend)
 - `requirements.txt`
 - `THIRD_PARTY.md`
 - `AGENTS.md`

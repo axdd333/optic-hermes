@@ -84,6 +84,10 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
            "A leaked key also reads as careless to a reviewer." if public else
            "If this file is ever shared or pushed, anyone who sees it can use the key. "
            "A leaked key also reads as careless to a reviewer.")
+    fix = ("Revoke or rotate the credential first, then take it down. Deleting it alone does not help, "
+           "because web archives and search caches keep a copy." if public else
+           "Revoke or rotate the credential first, then remove it from the file. If the file is in a git repo, "
+           "deleting it does not remove it from history.")
     for label, rx in patterns:
         for m in rx.finditer(text or ""):
             val = m.group(0)
@@ -95,8 +99,7 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
                 kind="secret", severity="high", platform=platform,
                 title=f"{_article(label)} {label} is {where}",
                 why=why,
-                fix="Revoke or rotate the credential first, then remove it from the file. Deleting it alone does not help, "
-                    "because git history and web archives keep a copy.",
+                fix=fix,
                 excerpt=_mask(val), source_url=source_url,
                 verdict="Gradual Review / Archive",
             ))
@@ -109,8 +112,7 @@ def detect_secrets(text: str, *, platform: str, source_url: str, prefix: str = "
             kind="secret", severity="high", platform=platform,
             title=f"{_article(label)} {label} is {where}",
             why=why,
-            fix="Revoke or rotate the credential first, then remove it from the file. Deleting it alone does not help, "
-                "because git history and web archives keep a copy.",
+            fix=fix,
             excerpt=_mask(val), source_url=source_url,
             verdict="Gradual Review / Archive",
         ))

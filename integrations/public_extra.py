@@ -179,9 +179,20 @@ def lookalike_names(hostname: str, limit: int = 4) -> List[str]:
 
 
 def lookalike_check(ctx: Any, hostname: str) -> Any:
-    from ..sources import S_OK, SourceResult
+    from ..sources import S_OK, S_UNAVAILABLE, SourceResult
 
     r = SourceResult("Lookalike domains", hostname)
+    # A lookalike that doesn't answer only means something if the real site does;
+    # offline, every name fails the same way and "none found" would be a false all-clear.
+    try:
+        own = ctx.f.get(f"https://{hostname}/", accept="text/html", max_bytes=20_000, guard_ssrf=True)
+        reachable = bool(getattr(own, "ok", False))
+    except Exception:
+        reachable = False
+    if not reachable:
+        r.status = S_UNAVAILABLE
+        r.detail = f"couldn't reach {hostname}, so lookalikes weren't checked"
+        return r
     live: List[str] = []
     for cand in lookalike_names(hostname):
         try:

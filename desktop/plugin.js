@@ -31,6 +31,27 @@ function h(type, props, ...children) {
 }
 const kids = c => (Array.isArray(c) ? c : [c])
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`
+const lowerFirst = t => {
+  const first = String(t || '').split(' ')[0]
+  return /^[A-Z][a-z]/.test(first) && !/[A-Z]/.test(first.slice(1)) ? t[0].toLowerCase() + t.slice(1) : t
+}
+
+/* The saved headline is written at check time. Once items are marked done it can point
+   at something already handled, so rebuild its first sentence from what is still open. */
+function liveHeadline(headline, active, doneCount) {
+  const m = String(headline || '').match(
+    /^(?:\d+ things? could hurt how (.+?) reads you\. Start with: .+?\.|Mostly solid\. \d+ things? worth fixing before (.+?) looks\.)((?: \(Only your local files were checked\.\)| Couldn't check .+)?)$/
+  )
+  if (!m || !doneCount) return headline
+  const who = m[1] || m[2]
+  const high = active.filter(i => i.priority === 'high')
+  const lead = high.length
+    ? `${plural(high.length, 'thing')} could hurt how ${who} reads you. Start with: ${lowerFirst(high[0].title)}.`
+    : active.length
+      ? `Mostly solid. ${plural(active.length, 'thing')} worth fixing before ${who} looks.`
+      : `Nothing left to fix before ${who} looks.`
+  return lead + (m[3] || '')
+}
 
 const OVERVIEW_KEY = ['plugin-optic', 'overview']
 const SETUP_KEY = 'optic.setup.v1'
@@ -90,7 +111,7 @@ const PHASES = [
 
 const SETUP_STEPS = [
   { id: 'welcome', nav: 'Welcome', glyph: 'eye', title: 'Welcome to Optic Setup' },
-  { id: 'promise', nav: 'Your files', glyph: 'lock', title: 'What happens to your files' },
+  { id: 'promise', nav: 'How it works', glyph: 'lock', title: 'How it works' },
   { id: 'consent', nav: 'Consent', glyph: 'check', title: 'Before you start' },
   { id: 'reader', nav: 'Reader', glyph: 'people', title: 'Who are you preparing for?' },
   { id: 'accounts', nav: 'Accounts', glyph: 'card', title: 'Your accounts' },
@@ -946,7 +967,7 @@ function AccountsEditor({ idPrefix, rows, onAdd, onRemove, hasEmail, checkBreach
                   Btn,
                   {
                     small: true,
-                    label: `Remove ${r.value}`,
+                    label: `Remove ${r.site ? `${r.site} ` : ''}${r.value}`,
                     onClick: async () => {
                       const err = await onRemove(r)
                       setMsg(err ? { bad: err } : { good: `Removed ${r.value}.` })
@@ -1039,7 +1060,7 @@ function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, defaul
         empty: 'No folders yet.',
         columns: [
           { key: 'label', label: 'Folder', width: 140 },
-          { key: 'path', label: 'Path', title: r => r.path, render: r => h('span', { className: 'ox-mono' }, r.path) },
+          { key: 'path', label: 'Path', title: r => r.path, render: r => h('span', { className: 'ox-mono' }, tildePath(r.path)) },
           {
             key: 'act',
             label: '',
@@ -1140,7 +1161,7 @@ function cleanMapLabel(raw) {
     .trim()
 }
 
-function FootprintMap({ sketch, onDispatchPrompt }) {
+function FootprintMap({ sketch, onDispatchPrompt, doneTitles }) {
   const [selectedId, setSelectedId] = useState(null)
   const [hoveredId, setHoveredId] = useState(null)
   const [filterMode, setFilterMode] = useState('all')
@@ -1158,6 +1179,10 @@ function FootprintMap({ sketch, onDispatchPrompt }) {
     }
     const lane = classifyMapLane(n)
     const label = cleanMapLabel(n.label || n.type)
+    if (lane === 'exposure' && doneTitles && doneTitles.has(label.trim().toLowerCase())) {
+      droppedIds.add(n.id) // marked done in the readout
+      continue
+    }
     const dedupeKey = `${lane}:${label.toLowerCase()}`
     if (seenKeys.has(dedupeKey)) {
       droppedIds.add(n.id)
@@ -1452,64 +1477,20 @@ function FootprintMap({ sketch, onDispatchPrompt }) {
   )
 }
 
-function RemediationPanel({ remediation, lens, onDispatchPrompt, onCopy }) {
+function RemediationPanel({ remediation, lens, onDispatchPrompt }) {
   const rem = remediation || {}
   const isPrivacyLens = lens === 'shadow' || lens === 'privacy'
   const closings = isPrivacyLens ? rem.accountDeletion || [] : []
   const brokers = isPrivacyLens ? rem.dataBrokers || [] : []
-  const hasSecretIssue = Boolean(rem.history)
-  if (!hasSecretIssue && !closings.length && !brokers.length) return null
+  if (!closings.length && !brokers.length) return null
 
   return h(
     Group,
     { label: 'Clean-up actions' },
-    hasSecretIssue
-      ? h(
-          'div',
-          { className: 'ox-alert' },
-          h(MsgIcon, { kind: 'warn', size: 20 }),
-          h(
-            'div',
-            { className: 'ox-stack' },
-            h('b', null, 'A key or secret is in your files.'),
-            h(
-              'p',
-              null,
-              'Rotate it first. Deleting the file doesn’t remove it from git history.'
-            ),
-            h(
-              'div',
-              { className: 'ox-row' },
-              onDispatchPrompt
-                ? h(
-                    Btn,
-                    {
-                      small: true,
-                      primary: true,
-                      onClick: () =>
-                        onDispatchPrompt(
-                          'Optic · Clean Up Leaked Key',
-                          'Optic noticed a leaked key in my local files or git history. Check my latest Optic report via optic_report(), find where it lives without printing the raw key, move config secrets into .env + .gitignore, and walk me through rotating and scrubbing it safely.'
-                        )
-                    },
-                    'Fix with Hermes'
-                  )
-                : null,
-              onCopy
-                ? h(
-                    Btn,
-                    { small: true, onClick: () => onCopy('git filter-repo --invert-paths --path <FILE_PATH>', 'git-filter-repo command') },
-                    'Copy git cleanup command'
-                  )
-                : null
-            )
-          )
-        )
-      : null,
     brokers.length > 0
       ? h(
           'div',
-          { className: hasSecretIssue ? 'ox-sub' : 'ox-stack' },
+          { className: 'ox-stack' },
           h(
             'div',
             { className: 'ox-row ox-between' },
@@ -1771,6 +1752,7 @@ function normalizeTypedPath(raw) {
   if (p === '~' || /^(~[\\/]|\/|[A-Za-z]:[\\/]|\\\\)/.test(p)) return p
   return `~/${p.replace(/^\.[\\/]/, '')}`
 }
+const tildePath = p => String(p || '').replace(/^(?:\/private)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
 const draggingFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files')
 
 async function dispatchHermesSession(title, promptText) {
@@ -1796,14 +1778,17 @@ async function dispatchHermesSession(title, promptText) {
   })
 }
 
-async function openRepairChatInHermes(report) {
-  const title = `Optic · ${String(report.lens).toUpperCase()} Fix Plan`
+async function openRepairChatInHermes(report, openItems = [], doneItems = []) {
+  const label = (LENS_BY_ID[report.lens] || LENS_TABS[0]).label
   const toolLens = report.lens === 'shadow' ? 'privacy' : report.lens
+  const list = items => items.map((f, i) => `${i + 1}. ${f.title}`).join('\n')
   await dispatchHermesSession(
-    title,
-    `Optic completed a footprint check (${report.scanId}, lens=${toolLens}). ` +
+    `Optic · ${label} fixes`,
+    `Optic finished a footprint check (${report.scanId}, lens=${toolLens}). ` +
       `Fetch the saved report with optic_report(lens="${toolLens}") ` +
-      `and help me fix the top items step by step in plain language.`
+      `and help me fix what's still open, one step at a time, in plain language.` +
+      (openItems.length ? `\n\nStill open:\n${list(openItems)}` : '') +
+      (doneItems.length ? `\n\nAlready done, skip these:\n${list(doneItems)}` : '')
   )
 }
 
@@ -1842,6 +1827,14 @@ function SetupWizard({ s }) {
   const runState = s.runState
   const [ready, setReady] = useState(false)
   const pageRef = useRef(null)
+  const keyRef = useRef(null)
+  useEffect(() => {
+    const onWindowKey = e => {
+      if (!e.defaultPrevented && e.target === document.body && keyRef.current) keyRef.current(e)
+    }
+    window.addEventListener('keydown', onWindowKey)
+    return () => window.removeEventListener('keydown', onWindowKey)
+  }, [])
   const lens = LENS_BY_ID[s.lens] || LENS_TABS[0]
 
   const blocks = (() => {
@@ -1870,9 +1863,7 @@ function SetupWizard({ s }) {
     switch (page.id) {
       case 'welcome':
         return [
-          h('p', { className: 'ox-lede' }, 'Optic shows you how you come across online — to a recruiter, an investor, a visa reviewer or a stranger — before they look you up.'),
-          h('p', null, 'It reads what is already on this Mac and what is public, then gives you a short list of things worth fixing. It is a mirror, not a score.'),
-          h('p', null, 'Setup goes one page at a time. Nothing is checked until the last page, and you can go back and change any answer.'),
+          h('p', { className: 'ox-lede' }, 'See how you come across to a recruiter, an investor, a visa reviewer or a stranger.'),
           h('p', null, 'Click Next to continue.')
         ]
       case 'promise':
@@ -1906,7 +1897,17 @@ function SetupWizard({ s }) {
                   { className: 'ox-row ox-suggest' },
                   h('span', { className: 'ox-dim' }, 'Suggested:'),
                   h('q', { className: 'ox-grow' }, s.goalSuggestion),
-                  h(Btn, { small: true, onClick: () => s.setGoal(s.goalSuggestion) }, 'Use this')
+                  h(
+                    Btn,
+                    {
+                      small: true,
+                      onClick: () => {
+                        s.setGoal(s.goalSuggestion)
+                        setTimeout(() => document.getElementById('ox-setup-goal')?.focus(), 0)
+                      }
+                    },
+                    'Use this'
+                  )
                 )
               : null
           )
@@ -1969,10 +1970,16 @@ function SetupWizard({ s }) {
           h(
             'p',
             { className: 'ox-dim' },
-            `Found: ${plural((sc.resumes || []).length, 'resume')} · ${plural((sc.localRepos || []).length, 'git repo')} · ${plural(
-              (sc.hermesMemoryFiles || []).length,
-              'Hermes note'
-            )}`
+            (() => {
+              const found = [
+                [(sc.resumes || []).length, 'resume'],
+                [(sc.localRepos || []).length, 'git repo'],
+                [(sc.hermesMemoryFiles || []).length, 'Hermes note']
+              ]
+                .filter(([n]) => n > 0)
+                .map(([n, w]) => plural(n, w))
+              return found.length ? `Found: ${found.join(' · ')}` : 'Nothing found in these folders yet.'
+            })()
           )
         ]
       }
@@ -2037,7 +2044,7 @@ function SetupWizard({ s }) {
   const gate = page ? (page.id === 'consent' ? s.age18 && s.firstParty : page.id === 'reader' ? s.lensPicked : true) : false
   const canNext = ready && gate
   const backDisabled = step === 0 || (isRun && runState !== 'failed')
-  const cancelDisabled = isRun && runState === 'running'
+  const cancelDisabled = isRun && (runState === 'running' || runState === 'done')
   const onBack = () => s.setStep(isRun ? RUN_STEP - 1 : Math.max(0, step - 1))
   let primary
   if (isRun) {
@@ -2057,6 +2064,7 @@ function SetupWizard({ s }) {
     : page.title
   const glyph = isRun ? (runState === 'done' ? 'check' : runState === 'failed' ? 'cross' : 'hourglass') : page.glyph
 
+  keyRef.current = onKeyDown
   function onKeyDown(e) {
     const tag = (e.target && e.target.tagName) || ''
     if (e.key === 'Escape' && !cancelDisabled) {
@@ -2275,7 +2283,6 @@ function OpticApp({ ctx }) {
   })
 
   const currentReport = jobReportsByLens[activeLensId] || reportDetailQuery.data?.report || null
-  const currentMarkdown = jobMarkdownByLens[activeLensId] || reportDetailQuery.data?.markdown || ''
   const isRunning = Boolean(activeJobId) || jobState?.status === 'running'
   const purgeReceipt = effectiveJob?.purgeReceipt || null
   const coverage = effectiveJob?.coverage || null
@@ -2399,7 +2406,7 @@ function OpticApp({ ctx }) {
         await rest('/scope', { method: 'POST', body: { action: 'add', path: p } })
         added.push(p)
       } catch (e) {
-        failed.push(errText(e))
+        failed.push(errText(e).replace(/(?:\/private)?\/(?:Users|home)\/[^/\s]+(?=\/)/g, '~'))
       }
     }
     if (added.length) await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
@@ -2701,9 +2708,18 @@ function OpticApp({ ctx }) {
       priority: fx.priority || 'medium'
     })
   }
+  /* The consistency scan reports a date or title mismatch under its own id; when a fix
+     already names the same employer it is the same problem. */
+  const repeatsFix = card => {
+    if (!/mismatch/i.test(String(card.verdict || ''))) return false
+    const subject = (String(card.excerpt || '').match(/'([^']+)'/) || [])[1] || ''
+    const org = subject.split(/\s+at\s+/i).pop().trim().toLowerCase()
+    return org.length > 2 && rawFixItems.some(f => String(f.title || '').toLowerCase().includes(org))
+  }
   for (const card of currentReport?.evidenceCards || []) {
     if (card.verdict === 'Keep / Safe') continue
     if (fixStems.has(stemOf(card.id, /^ev-/))) continue
+    if (repeatsFix(card)) continue
     const k = String(card.excerpt || '').trim().toLowerCase()
     if (!k || seenFixTitles.has(k)) continue
     seenFixTitles.add(k)
@@ -2726,6 +2742,38 @@ function OpticApp({ ctx }) {
   })
   const selectedFix = activeFixItems.find(i => i.id === selectedFixId) || activeFixItems[0] || null
   const canRun = Boolean(rest) && age18 && firstParty && !isRunning
+
+  /* "Copy readout as text" copies what the Readout tab shows now, without items marked done. */
+  function readoutText() {
+    if (!currentReport) return ''
+    const out = [`# Optic readout: ${activeLensMeta.label}`, '', liveHeadline(currentReport.inferredSummary, activeFixItems, completedFixItems.length)]
+    if ((ro.knownFor || []).length) out.push('', `Comes across strongest in: ${ro.knownFor.slice(0, 4).join(', ')}.`)
+    if (currentReport.intendedSignal) out.push(`Goal: ${currentReport.intendedSignal}`)
+    out.push('', '## What to fix first')
+    if (activeFixItems.length) {
+      activeFixItems.forEach((f, i) => {
+        out.push(`${i + 1}. ${f.title}`)
+        if (f.why) out.push(`   ${f.why}`)
+        if (f.how) out.push(`   Next step: ${f.how}`)
+      })
+    } else out.push(completedFixItems.length ? `All ${plural(completedFixItems.length, 'item')} done.` : 'Nothing urgent.')
+    const section = (title, lines) => {
+      if (lines.length) out.push('', `## ${title}`, ...lines)
+    }
+    const reads = activeAudienceRead || {}
+    section(
+      activeLensMeta.readHeading,
+      reads.generous || reads.skeptical
+        ? [reads.generous ? `- Generous read: ${reads.generous}` : '', reads.skeptical ? `- Skeptical read: ${reads.skeptical}` : ''].filter(Boolean)
+        : reads.text ? [reads.text] : []
+    )
+    section('Already working in your favor', (ro.working || []).map(w => `- ${w}`))
+    section('Easy ways to strengthen your story', (currentReport.signalUpgrades || []).map(u => `- ${String(u.title || '').replace(/\.$/, '')}. ${u.rationale || ''}`.trim()))
+    section('How someone could connect the dots', (ro.connectable || []).map(c => `- ${(c.steps || []).join(' → ')}`))
+    section('Accounts for your 5-year checklist', (ro.accountsToList || []).map(a => `- ${a.platform}: ${a.handle}`))
+    section(`Couldn't check`, (ro.unchecked || []).map(u => `- ${u}`))
+    return out.join('\n') + '\n'
+  }
 
   /* ── Pieces ── */
   function renderRunning() {
@@ -2834,7 +2882,7 @@ function OpticApp({ ctx }) {
               h('span', { className: 'ox-chip' }, currentReport.phase === 'local' ? 'Offline only' : 'Offline + public web'),
               ro.knownFor && ro.knownFor.length ? h('span', { className: 'ox-dim' }, `Comes across strongest in: ${ro.knownFor.slice(0, 4).join(', ')}`) : null
             ),
-            h('p', { className: 'ox-headline' }, currentReport.inferredSummary),
+            h('p', { className: 'ox-headline' }, liveHeadline(currentReport.inferredSummary, activeFixItems, completedFixItems.length)),
             h(
               'div',
               { className: 'ox-goal' },
@@ -2901,8 +2949,8 @@ function OpticApp({ ctx }) {
           h(
             'div',
             { className: 'ox-row' },
-            h(Btn, { primary: true, onClick: () => openRepairChatInHermes(currentReport).catch(e => setErrorMsg(e?.message || String(e))) }, 'Work through fixes in Hermes Chat'),
-            currentMarkdown ? h(Btn, { onClick: () => copyToClipboard(currentMarkdown, 'readout') }, 'Copy readout as text') : null
+            h(Btn, { primary: true, onClick: () => openRepairChatInHermes(currentReport, activeFixItems, completedFixItems).catch(e => setErrorMsg(e?.message || String(e))) }, 'Work through fixes in Hermes Chat'),
+            h(Btn, { onClick: () => copyToClipboard(readoutText(), 'readout') }, 'Copy readout as text')
           )
         ),
         h(
@@ -3040,7 +3088,7 @@ function OpticApp({ ctx }) {
               )
             : null,
           ro.remediation
-            ? h(RemediationPanel, { remediation: ro.remediation, lens: activeLensId, onDispatchPrompt: dispatch, onCopy: copyToClipboard })
+            ? h(RemediationPanel, { remediation: ro.remediation, lens: activeLensId, onDispatchPrompt: dispatch })
             : null
         )
       )
@@ -3141,7 +3189,11 @@ function OpticApp({ ctx }) {
 
   function renderMap() {
     if (currentReport?.footprintSketch && (currentReport.footprintSketch.nodes || []).length > 0) {
-      return h(FootprintMap, { sketch: currentReport.footprintSketch, onDispatchPrompt: dispatch })
+      return h(FootprintMap, {
+        sketch: currentReport.footprintSketch,
+        onDispatchPrompt: dispatch,
+        doneTitles: new Set(completedFixItems.map(i => String(i.title || '').trim().toLowerCase()))
+      })
     }
     return h(Group, { label: 'Connection Map' }, h('p', null, 'Run a check to see the map.'))
   }
@@ -3236,7 +3288,7 @@ function OpticApp({ ctx }) {
         { label: runExternal ? 'Run check' : 'Run offline check', onSelect: handleStartAudit, disabled: !canRun },
         { label: 'Check public web sources', checkbox: true, checked: runExternal, onSelect: () => toggleExternal(!runExternal) },
         '-',
-        { label: 'Copy readout as text', onSelect: () => copyToClipboard(currentMarkdown, 'readout'), disabled: !currentMarkdown },
+        { label: 'Copy readout as text', onSelect: () => copyToClipboard(readoutText(), 'readout'), disabled: !currentReport },
         '-',
         { label: 'Erase saved data…', onSelect: () => setDialog('wipe'), disabled: isRunning }
       ]
@@ -3267,7 +3319,7 @@ function OpticApp({ ctx }) {
         {
           label: 'Work through fixes in Hermes Chat',
           disabled: !currentReport,
-          onSelect: () => openRepairChatInHermes(currentReport).catch(e => setErrorMsg(e?.message || String(e)))
+          onSelect: () => openRepairChatInHermes(currentReport, activeFixItems, completedFixItems).catch(e => setErrorMsg(e?.message || String(e)))
         },
         { label: 'Test a draft…', disabled: !currentReport, onSelect: () => setSubView('simulator') },
         '-',

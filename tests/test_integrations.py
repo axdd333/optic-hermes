@@ -279,10 +279,14 @@ def test_faker_personas_are_seeded_and_detectable():
 def test_lookalike_and_headers_stay_on_the_fetcher():
     extra = mod("integrations.public_extra")
     assert "m0na.dev" in extra.lookalike_names("mona.dev")
-    fetcher = _fetcher({"https://m0na.dev/": (200, {}, b"parked")})
+    fetcher = _fetcher({"https://mona.dev/": (200, {}, b"home"), "https://m0na.dev/": (200, {}, b"parked")})
     res = extra.lookalike_check(_ctx(fetcher), "mona.dev")
     assert res.findings and "m0na.dev" in res.findings[0].title
     assert all(url.startswith("https://") for url in fetcher.calls)
+
+    # If the real site doesn't answer either, silence proves nothing: report "couldn't check".
+    offline = extra.lookalike_check(_ctx(_fetcher({})), "mona.dev")
+    assert offline.status == "unavailable" and not offline.findings
 
 
 def test_ollama_backend_is_opt_in_and_guarded(monkeypatch):

@@ -260,7 +260,7 @@ def test_remediation_links_come_from_vendored_lists():
 
 
 def test_faker_personas_are_seeded_and_detectable():
-    personas = mod("integrations.personas")
+    personas = mod("tests.personas")
     det = mod("detectors")
     cons = mod("consistency")
     one = personas.build(1)
@@ -317,7 +317,7 @@ def test_synthetic_persona_offline_audit_keeps_secrets_out(tmp_path, monkeypatch
     home, hermes = tmp_path / "home", tmp_path / "hermes"
     (home / "Documents").mkdir(parents=True)
     (hermes / "memories").mkdir(parents=True)
-    persona = mod("integrations.personas").build(4)
+    persona = mod("tests.personas").build(4)
     (home / "Documents" / "resume.txt").write_text(persona["resume"])
     (home / "Documents" / "linkedin_profile.txt").write_text(persona["linkedin"])
     (hermes / "memories" / "USER.md").write_text(f"Name: {persona['name']}\nGitHub: persona{persona['seed']}\n")

@@ -9,7 +9,7 @@ Removing `third_party/copyleft/` disables WhatsMyName username questions and the
 | Project | License | Where | How Optic uses it |
 | --- | --- | --- | --- |
 | [WebBreacher/WhatsMyName](https://github.com/WebBreacher/WhatsMyName) `wmn-data.json` | CC BY-SA 4.0 | `third_party/copyleft/whatsmyname/` | "Are these you?" for one confirmed username, capped at 8 allowlisted sites. A hit is a question, not a confirmation. |
-| [jdm-contrib/jdm](https://github.com/jdm-contrib/jdm) sites | MIT | `third_party/jdm/` | Deletion URLs for accounts the user already confirmed. Field subset (name, url, difficulty, domains); translation notes dropped. |
+| [jdm-contrib/jdm](https://github.com/jdm-contrib/jdm) sites | MIT | `third_party/jdm/` | Deletion URLs for accounts the user already confirmed. Field subset (name, url, difficulty, domains); translation notes and the ngrok entry dropped (Hermes's install scanner reads ngrok as a tunnelling tool). |
 | [yaelwrites/Big-Ass-Data-Broker-Opt-Out-List](https://github.com/yaelwrites/Big-Ass-Data-Broker-Opt-Out-List) | CC BY-NC-SA 4.0 | `third_party/copyleft/badbool/` | Privacy-lens opt-out links, parsed from the upstream README. Non-commercial. Optic does not submit opt-outs. |
 | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) rule regexes | MIT | `third_party/gitleaks/rules.json` | A subset of rule ids applied to text Optic has already read. The gitleaks binary is not included. |
 
@@ -29,7 +29,7 @@ Imported when installed. Each audit still runs if a package is missing; that ada
 | pdfplumber | MIT | Preferred PDF text extraction when it imports. |
 | python-docx | MIT | DOCX text and core properties. |
 | mf2py | MIT | `rel=me` and h-card on the user's site, in addition to the built-in parser. |
-| Faker | MIT | Synthetic personas in `integrations/personas.py` and `tests/test_integrations.py`. |
+| Faker | MIT | Synthetic personas in `tests/personas.py`, used by `tests/test_integrations.py`. |
 
 Optional, not installed by default, and not downloaded unless you opt in:
 

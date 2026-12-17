@@ -42,7 +42,7 @@ New files:
 
 - `integrations/`
 - `third_party/` (includes `third_party/copyleft/`)
-- `tests/test_integrations.py`
+- `tests/test_integrations.py` and `tests/personas.py` (Faker personas)
 - `backend/draft_check.py` and `tests/test_draft_check.py` (Test a Draft)
 - `cli_scene.py` and `tests/test_cli_scene.py` (the carpet scene for `hermes optic setup`; stdlib only, plain lines when not a terminal)
 - `desktop/preview/` (browser preview against the real backend)

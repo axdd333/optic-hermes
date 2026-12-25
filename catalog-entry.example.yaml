@@ -4,11 +4,11 @@ name: optic
 description: >-
   See how your public footprint reads to a recruiter, investor, background check
   or stranger, and what to fix first. Local-first; free open sources only.
-repo: https://github.com/axdd333/optic-hermes
+repo: https://github.com/tryoptic-cc/optic-hermes
 sha: "0000000000000000000000000000000000000000"
 tier: community
 category: tools
-maintainer: axdd333
+maintainer: tryoptic-cc
 capabilities:
   tools:
     - optic_audit

@@ -1,3 +1,5 @@
+> **Optic for Hermes has moved to [tryoptic-cc/optic-hermes](https://github.com/tryoptic-cc/optic-hermes).** Use the new repository for installation, updates, and issues. This copy is retained for reference.
+
 # Optic for Hermes
 
 See how your public footprint reads to a **recruiter**, an **investor**, a **background check** and a **stranger**, and what to fix first.
@@ -83,7 +85,7 @@ Not a background check service, not legal advice, and it never predicts visa out
 ## Install
 
 ```bash
-hermes plugins install https://github.com/axdd333/optic-hermes
+hermes plugins install https://github.com/tryoptic-cc/optic-hermes
 hermes plugins enable optic
 hermes optic setup                             # optional: on-device first impressions (~4 GB download, one time)
 ```

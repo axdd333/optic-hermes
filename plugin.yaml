@@ -8,7 +8,7 @@ description: >-
   First impressions come from a small model running on your own machine.
 author: Optic
 license: MIT
-homepage: https://github.com/axdd333/optic-hermes
+homepage: https://github.com/tryoptic-cc/optic-hermes
 kind: standalone
 requires_hermes: ">=0.19"
 tags:
